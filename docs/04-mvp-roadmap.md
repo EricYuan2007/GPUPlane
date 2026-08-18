@@ -116,6 +116,8 @@ v0.4 Small-scale Multi-node（多节点资源匹配/依赖/定时任务）
 
 ## 2. v0.2 — Experiment Management（概要）
 
+> **状态：✅ 已全部交付并通过真机验收（2026-08-18）**，见 [07-v0.2-acceptance.md](07-v0.2-acceptance.md)。
+
 | 模块 | 要点 |
 |------|------|
 | Project/Experiment 实体 | CRUD + run 归组；UI 增加 Experiments 页与 run 对比视图 |

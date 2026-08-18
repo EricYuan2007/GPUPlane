@@ -12,6 +12,9 @@
 | [02-product-design.md](02-product-design.md) | 产品设计文档：定位、批判性审视与修订建议、用户画像、核心场景、功能优先级 | ✅ 完成（2026-08-18） |
 | [03-system-design.md](03-system-design.md) | 系统/技术设计：架构、数据模型、通信协议、各子系统设计、API、安全与部署 | ✅ 完成（2026-08-18） |
 | [04-mvp-roadmap.md](04-mvp-roadmap.md) | MVP 实施路线图：里程碑划分、任务分解、验收标准 | ✅ 完成（2026-08-18） |
+| [05-v0.1-acceptance.md](05-v0.1-acceptance.md) | v0.1 真机验收记录（WSL2 + RTX 5090）：M1–M5 逐项证据 | ✅ v0.1 验收通过（2026-08-18） |
+| [06-deep-testing.md](06-deep-testing.md) | 深度测试报告：20 个已修 bug、多代理探测结论、接受的 WEIRD | ✅ 完成（2026-08-18） |
+| [07-v0.2-acceptance.md](07-v0.2-acceptance.md) | v0.2 真机验收记录：评估→推荐→推送全链路证据与顺带修复 | ✅ v0.2 验收通过（2026-08-18） |
 
 ## 原始输入
 

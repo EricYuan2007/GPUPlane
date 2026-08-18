@@ -16,6 +16,17 @@
 - **SQLite 单文件**：无 Kafka/Redis/Postgres，WAL 模式，一条命令在线备份。
 - **离线韧性**：agent 本地 jsonl spool，断连重放；server 端游标幂等去重，agent 重启不丢不重。
 
+## 特性（v0.2，已验收）
+
+- **实验管理**：Project/Experiment CRUD 与 run 归组；Web UI Experiments 页 + run 对比视图（多 run 指标叠图、按 best 排序）。
+- **评估闭环**：`POST /checkpoints/{id}/evaluations` 排队 EVALUATE job（继承训练 job 的 working_dir/资源）→ 结果回挂 → `GET /checkpoints:recommend` 按 primary metric 推荐 checkpoint。
+- **完整事件规则**：LOSS_SPIKE / OVERFITTING_SUSPECTED / GPU_UNDERUTILIZED / DISK_LOW，进程内滚动窗口 + 去抖。
+- **失败分类重试**：OOM / EXIT_CODE / DISPATCH_FAILED 不自动重试，其余按 `max_attempts` 重排。
+- **DockerRunner**：与 ProcessRunner 同语义（日志/退出码/槽位），`--gpus` 注入、`docker kill` 取消。
+- **事件外推**：`server.yaml` 配置 ntfy/Bark webhook（severity/type 过滤，best-effort）；`gpuctl event-hook` 用事件流唤醒本地脚本。
+- **框架 callbacks**：`gpuctl.callbacks` 提供 Lightning / HF Trainer 薄封装，可选导入零依赖。
+- **MetricDefinition UI**：direction / primary 可视化编辑，驱动 checkpoint 推荐。
+
 ## 快速开始（30 分钟部署标准）
 
 环境：Python ≥3.12，[uv](https://docs.astral.sh/uv/)。
@@ -87,6 +98,25 @@ uv pip install --python .venv/bin/python --no-index --no-build-isolation \
 `agent.yaml` 的 `server_url` 指向 server 的 `ws://<ip>:8600`。agent 单向出站长连接，
 GPU 机器无需任何入站端口，断线自动重连 + spool 重放。
 
+## 事件推送到手机 / 本地钩子（v0.2）
+
+`~/.gpuctl/server.yaml` 加 webhook（ntfy 示例；Bark 用 `kind: bark` + 设备 URL）：
+
+```yaml
+webhooks:
+  - url: "https://ntfy.sh/my-gpu-topic"   # 手机装 ntfy 订阅同一 topic
+    kind: ntfy
+    min_severity: warning                  # info|warning|critical，低于此不推
+    # types: ["OOM", "LOSS_NAN"]           # 可选：只推这些事件类型
+```
+
+本地自动化（事件到达即在当前机器跑一个命令，如唤醒本地 agent）：
+
+```bash
+gpuctl event-hook --severity critical -- /path/to/on-event.sh
+# 事件经 GPUCTL_EVENT_TYPE/SEVERITY/MESSAGE/RUN_ID/... 环境变量 + stdin JSON 传入
+```
+
 ## 训练侧 SDK（可选）
 
 ```python
@@ -120,7 +150,7 @@ uv run gpuctl backup             # 在线备份 SQLite 到 <data_dir>/backups/
 # 常驻运行见 deploy/systemd/（user unit + enable-linger）
 uv run gpuctl job retry <id>     # 失败任务重新排队
 uv run gpuctl job cancel <id>    # SIGTERM → 5s → SIGKILL（整进程组）
-uv run pytest                    # 测试（52 个用例）
+uv run pytest                    # 测试（83 个用例）
 uv run ruff check . && uv run mypy
 ```
 
