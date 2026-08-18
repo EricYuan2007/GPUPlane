@@ -10,6 +10,7 @@ dependencies = [
     "gpuctl-sdk",
     "gpuctl-cli",
     "gpuctl-tbreader",
+    "gpuctl-mcp",
 ]
 
 [tool.uv.workspace]
@@ -22,6 +23,7 @@ gpuctl-server = { workspace = true }
 gpuctl-agent = { workspace = true }
 gpuctl-cli = { workspace = true }
 gpuctl-tbreader = { workspace = true }
+gpuctl-mcp = { workspace = true }
 
 [dependency-groups]
 dev = [

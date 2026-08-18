@@ -1,0 +1,26 @@
+[project]
+name = "gpuctl-mcp"
+version = "0.1.0"
+description = "GPUPlane MCP adapter — exposes the control plane to AI agents (streamable HTTP + stdio)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = [
+    # fastmcp 3.4.x 钉版（design §11.2 + 01-research §3.1：fastmcp 3.x 依赖 mcp 1.x，
+    # 与 mcp 2.0 严禁同 venv 混装；独立成包，坏了不影响 server）
+    "fastmcp==3.4.7",
+    "mcp>=1.29,<2",
+    "httpx>=0.27",
+    "gpuctl-common",
+    "typer>=0.12",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gpuctl_mcp"]
+
+[project.scripts]
+gpuctl-mcp = "gpuctl_mcp.__main__:app"
