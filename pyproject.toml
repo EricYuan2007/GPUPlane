@@ -1,0 +1,58 @@
+[project]
+name = "gpuplane"
+version = "0.1.0"
+description = "GPUPlane — Agent-native training control plane for personal GPUs (workspace root)"
+requires-python = ">=3.12"
+dependencies = [
+    "gpuctl-common",
+    "gpuctl-server",
+    "gpuctl-agent",
+    "gpuctl-sdk",
+    "gpuctl-cli",
+    "gpuctl-tbreader",
+]
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+gpuctl-common = { workspace = true }
+gpuctl-sdk = { workspace = true }
+gpuctl-server = { workspace = true }
+gpuctl-agent = { workspace = true }
+gpuctl-cli = { workspace = true }
+gpuctl-tbreader = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.26",
+    "ruff>=0.9",
+    "mypy>=1.15",
+    "httpx>=0.28",
+    "websockets>=15.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+src = ["packages/*/src", "examples", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "SIM"]
+ignore = [
+    "E501",
+    "B008",      # FastAPI Depends() / typer Option() in defaults is the framework idiom
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests", "packages"]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.mypy]
+python_version = "3.12"
+strict = false
+ignore_missing_imports = true
+packages = ["gpuctl_common", "gpuctl_server", "gpuctl_agent", "gpuctl", "gpuctl_cli", "gpuctl_tbreader"]
+mypy_path = ["packages/common/src", "packages/server/src", "packages/agent/src", "packages/sdk/src", "packages/cli/src"]

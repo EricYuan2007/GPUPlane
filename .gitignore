@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+web/node_modules/
+web/dist/
+.DS_Store
+uv.lock.tmp
+
+# 本地服务器配置（含真实 token），绝不入库
+/server
+/--help
