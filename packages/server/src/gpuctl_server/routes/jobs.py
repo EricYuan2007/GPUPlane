@@ -23,6 +23,9 @@ async def submit_job(spec: JobSubmit, ctx: AppCtx = Depends(get_ctx)) -> Job:
     if not spec.command:
         from gpuctl_common.errors import ValidationError
         raise ValidationError("command must not be empty")
+    if spec.runner.value == "docker" and not spec.image:
+        from gpuctl_common.errors import ValidationError
+        raise ValidationError("runner=docker requires an image")
     job = await store.create_job(ctx.db, spec)
     await detector.emit(ctx.db, ctx.bus, Event(
         type=EventType.JOB_QUEUED, severity=EventSeverity.INFO, job_id=job.id,

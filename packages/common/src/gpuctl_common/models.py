@@ -99,6 +99,7 @@ class JobSubmit(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     type: JobType = JobType.TRAIN
     runner: RunnerType = RunnerType.PROCESS
+    image: str = ""              # docker image (required when runner=docker)
     resources: JobResources = Field(default_factory=lambda: JobResources())
     priority: int = Field(0, ge=-1000, le=1000)
     node_selector: NodeSelector | None = None
@@ -124,6 +125,7 @@ class Job(BaseModel):
     node_selector: NodeSelector | None = None
     attempt: int = 0
     max_attempts: int = 1
+    image: str = ""              # docker image (runner=docker)
     project_id: str | None = None
     experiment_id: str | None = None
     node_id: str | None = None

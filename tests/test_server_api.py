@@ -215,6 +215,13 @@ def test_api_validation_bounds(client):
     assert client.get("/api/v1/jobs?before=10**30", headers=WRITE).status_code == 422
     assert client.get("/api/v1/events?limit=-1", headers=WRITE).status_code == 422
     assert client.get("/api/v1/runs?limit=-1", headers=WRITE).status_code == 422
+    # docker runner without an image is a 422 (not a dispatch-time surprise)
+    assert client.post("/api/v1/jobs", headers=WRITE,
+                       json={"name": "d", "command": ["true"], "runner": "docker"}).status_code == 422
+    ok = client.post("/api/v1/jobs", headers=WRITE,
+                     json={"name": "d", "command": ["true"], "runner": "docker",
+                           "image": "img:latest"})
+    assert ok.status_code == 200 and ok.json()["image"] == "img:latest"
     # sdk-run source must be one of the known values
     assert (
         client.post(

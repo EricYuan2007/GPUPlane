@@ -159,6 +159,7 @@ def _job_from_row(row: dict[str, Any]) -> Job:
         tags=loads(row["tags"], {}),
         attempt=row["attempt"],
         max_attempts=row["max_attempts"],
+        image=row["image"] or "",
         project_id=row["project_id"],
         experiment_id=row["experiment_id"],
         node_id=row["node_id"],
@@ -180,8 +181,8 @@ async def create_job(db: Database, spec: JobSubmit) -> Job:
             experiment_id = await ensure_experiment(db, project_id, spec.experiment)
     await db.execute(
         "INSERT INTO jobs (id,name,type,status,priority,runner,working_dir,command,env,resources,"
-        "node_selector,watch_dirs,tb_dir,tags,attempt,max_attempts,project_id,experiment_id,created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)",
+        "node_selector,watch_dirs,tb_dir,tags,attempt,max_attempts,image,project_id,experiment_id,created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)",
         (
             job_id,
             spec.name,
@@ -198,6 +199,7 @@ async def create_job(db: Database, spec: JobSubmit) -> Job:
             spec.tb_dir,
             dumps(spec.tags),
             spec.max_attempts,
+            spec.image,
             project_id,
             experiment_id,
             now_ms(),

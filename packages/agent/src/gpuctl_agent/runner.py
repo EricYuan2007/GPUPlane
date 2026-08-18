@@ -119,14 +119,31 @@ class RunnerManager:
         stdout_f = open(job_dir / "stdout.log", "a", encoding="utf-8", buffering=1)  # noqa: ASYNC230,SIM115  (open for the job's lifetime)
         stderr_f = open(job_dir / "stderr.log", "a", encoding="utf-8", buffering=1)  # noqa: ASYNC230,SIM115
 
+        is_docker = job.runner.value == "docker"
+        if is_docker and not job.image:
+            await self._log_line(
+                job.id, payload.attempt, "stderr", "[gpuctl] runner=docker requires an image")
+            await self._report(
+                job.id, payload.attempt, "FAILED", exit_code=None, failure_reason="DISPATCH_FAILED")
+            stdout_f.close()
+            stderr_f.close()
+            return
+
+        if is_docker:
+            argv = self._docker_argv(job, env, payload, job_dir)
+            spawn_cwd = cwd          # docker -w handles the in-container workdir
+        else:
+            argv = job.command
+            spawn_cwd = cwd
+
         try:
             proc = await asyncio.create_subprocess_exec(
-                *job.command,
-                cwd=cwd,
-                env=env,
+                *argv,
+                cwd=spawn_cwd,
+                env=None if is_docker else env,   # docker passes env via -e flags
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,  # own process group (killpg semantics)
+                start_new_session=not is_docker,  # docker kill targets the container, not a pgid
             )
         except (FileNotFoundError, PermissionError, OSError) as e:
             await self._log_line(job.id, payload.attempt, "stderr", f"[gpuctl] spawn failed: {e}")
@@ -293,11 +310,55 @@ class RunnerManager:
             log.warning("eval result unreadable at %s: %s", out, e)
             return None
 
+    @staticmethod
+    def _docker_argv(job, env: dict, payload, job_dir: Path) -> list[str]:
+        """Build `docker run` argv mirroring ProcessRunner semantics: env via -e,
+        allocated GPUs via --gpus, working dir via -w, auto-remove on exit. The
+        container name is stable (job + attempt) so cancel can target it with
+        `docker kill` regardless of the wrapper process's pid."""
+        name = f"gpuctl-{job.id}-a{payload.attempt}"
+        argv = ["docker", "run", "--rm", "--name", name]
+        gpus = payload.allocated_gpu_indexes
+        if gpus:
+            argv += ["--gpus", f'"device={",".join(str(i) for i in gpus)}"']
+        for k, v in env.items():
+            argv += ["-e", f"{k}={v}"]
+        wd = job.working_dir
+        if wd:
+            argv += ["-w", os.path.expanduser(wd)]
+        # mount the job dir so eval results / logs are reachable inside
+        argv += ["-v", f"{job_dir}:{job_dir}"]
+        argv.append(job.image)
+        argv += job.command
+        return argv
+
     async def cancel(self, job_id: str) -> None:
         rj = self.running.get(job_id)
         if rj is None:
             return
         rj.cancel_requested = True
+        if rj.payload.job.runner.value == "docker":
+            # docker kill -> SIGTERM to the container's PID 1; --rm reaps on exit.
+            # The wrapper process (docker run) exits when the container dies.
+            name = f"gpuctl-{job_id}-a{rj.payload.attempt}"
+            log.info("cancel docker job %s: docker kill -s TERM %s", job_id, name)
+            try:
+                p = await asyncio.create_subprocess_exec(
+                    "docker", "kill", "-s", "TERM", name,
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                await asyncio.wait_for(p.wait(), timeout=5)
+            except (TimeoutError, OSError) as e:
+                log.warning("docker kill failed for job %s: %s", job_id, e)
+            try:
+                await asyncio.wait_for(rj.proc.wait(), timeout=KILL_GRACE_S)
+            except TimeoutError:
+                with contextlib.suppress(OSError):
+                    p2 = await asyncio.create_subprocess_exec(
+                        "docker", "kill", "-s", "KILL", name,
+                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                    await p2.wait()
+                await rj.proc.wait()
+            return
         pgid = os.getpgid(rj.proc.pid)
         log.info("cancel job %s: SIGTERM pgid %d", job_id, pgid)
         try:

@@ -282,3 +282,29 @@ async def test_runner_does_not_leak_agent_env(tmp_path, monkeypatch):
     assert "AC=<none>" in out, out  # agent config must not leak
     assert "TOK=<none>" in out, out  # agent ws token must not leak
     assert "RUN=run_test1" in out, out  # controlled injection still present
+
+
+def test_docker_argv_mirrors_process_semantics(tmp_path):
+    """v0.2: DockerRunner builds `docker run` argv with env/GPU/workdir/job-dir
+    mount matching the process runner — without spawning a container."""
+    from gpuctl_common.models import JobResources
+
+    spec = JobSubmit(name="t", command=["python", "train.py"],
+                     working_dir=str(tmp_path), env={"MYVAR": "x"},
+                     resources=JobResources(gpu=1))
+    spec.runner = "docker"
+    spec.image = "pytorch:2.5-cuda"
+    job = Job(id="job_d1", name=spec.name, command=spec.command, env=spec.env,
+              working_dir=spec.working_dir, runner="docker", image=spec.image, created_at=0)
+    payload = DispatchJob(job=job, run_id="run_d1", attempt=2,
+                          allocated_gpu_indexes=[1], token_sdk="")
+    env = {"GPUCTL_RUN_ID": "run_d1", "GPUCTL_JOB_ID": "job_d1"}
+    argv = RunnerManager._docker_argv(job, env, payload, tmp_path / "jd")
+    s = " ".join(argv)
+    assert argv[0:2] == ["docker", "run"]
+    assert "--name gpuctl-job_d1-a2" in s
+    assert "--gpus" in argv and "device=1" in s
+    assert "-e GPUCTL_RUN_ID=run_d1" in s
+    assert f"-w {tmp_path}" in s
+    assert "pytorch:2.5-cuda" in argv
+    assert argv[-2:] == ["python", "train.py"]

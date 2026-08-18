@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   attempt INTEGER NOT NULL DEFAULT 0,
   max_attempts INTEGER NOT NULL DEFAULT 1,
   dispatch_fails INTEGER NOT NULL DEFAULT 0,
+  image TEXT NOT NULL DEFAULT '',
   project_id TEXT,
   experiment_id TEXT,
   node_id TEXT,
@@ -220,7 +221,15 @@ class Database:
         self.conn.row_factory = aiosqlite.Row
         await self.conn.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
         await self.conn.executescript(SCHEMA)
+        await self._migrate()
         await self.conn.commit()
+
+    async def _migrate(self) -> None:
+        """Idempotent column adds for pre-v0.2 databases (CREATE IF NOT EXISTS only
+        creates; it never alters existing tables)."""
+        cols = {r[1] for r in await (await self._c().execute("PRAGMA table_info(jobs)")).fetchall()}
+        if "image" not in cols:
+            await self._c().execute("ALTER TABLE jobs ADD COLUMN image TEXT NOT NULL DEFAULT ''")
 
     async def close(self) -> None:
         if self.conn:
