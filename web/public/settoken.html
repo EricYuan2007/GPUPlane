@@ -1,0 +1,9 @@
+<!doctype html>
+<!-- ops/test helper: set the API token via URL, then jump to a route.
+     Usage: /settoken.html?tk=<token>&to=<hash-route, e.g. /runs/run_x?tab=Metrics> -->
+<meta charset="utf-8">
+<script>
+  const q = new URLSearchParams(location.search);
+  if (q.get("tk")) localStorage.setItem("gpuctl_token", q.get("tk"));
+  location.replace("/#" + (q.get("to") || "/"));
+</script>
