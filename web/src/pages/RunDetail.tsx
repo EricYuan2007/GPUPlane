@@ -1,14 +1,17 @@
-import { useMemo } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   api, fmtAgo, fmtBytes, fmtTs, shortId,
-  type Checkpoint, type EventItem, type MetricsResp, type Run, type RunSummary,
+  type Checkpoint, type CheckpointRecommendation, type Evaluation,
+  type EventItem, type MetricsResp, type Run, type RunSummary,
 } from "../api";
 import { MetricChart } from "../components/MetricChart";
+import { PageHeader } from "../components/PageHeader";
 import { StatusBadge } from "../components/StatusBadge";
 import { Empty, StatCard, usePoll } from "../components/common";
+import { Button, CardSection, INPUT } from "../components/ui";
 
-const TABS = ["Overview", "Metrics", "Events", "Checkpoints"] as const;
+const TABS = ["Overview", "Metrics", "Events", "Checkpoints", "Evaluations"] as const;
 
 const CHART_COLORS = ["#4cc38a", "#5ea6ff", "#f2cc60", "#ff7a90", "#b58cff", "#5ed4d4", "#ffa561", "#8fd460"];
 
@@ -25,10 +28,9 @@ function Overview({ run, summary }: { run: Run; summary: RunSummary | null }) {
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="rounded border border-[--color-border] bg-[--color-panel] p-3">
-          <h3 className="mb-2 text-xs font-semibold uppercase text-[--color-dim]">latest / trend / best</h3>
-          <table className="w-full text-[12px]">
-            <thead className="text-[10px] uppercase text-[--color-dim]">
+        <CardSection title="latest / trend / best">
+          <table className="w-full text-sm">
+            <thead className="text-xs uppercase text-[--color-dim]">
               <tr><th className="py-1 text-left">metric</th><th className="text-right">latest</th>
                 <th className="text-right">trend</th><th className="text-right">best</th><th className="text-right">@step</th></tr>
             </thead>
@@ -37,12 +39,12 @@ function Overview({ run, summary }: { run: Run; summary: RunSummary | null }) {
                 const best = summary?.best?.[name];
                 const trend = summary?.trend?.[name];
                 return (
-                  <tr key={name} className="border-t border-[--color-border]">
+                  <tr key={name} className="border-t border-[--color-border-subtle]">
                     <td className="mono py-1">{name}</td>
                     <td className="mono py-1 text-right">
-                      {v == null ? <span className="text-red-400">non-finite</span> : v.toPrecision(5)}
+                      {v == null ? <span className="text-[--color-danger]">non-finite</span> : v.toPrecision(5)}
                     </td>
-                    <td className={`py-1 text-right ${trend === "decreasing" ? "text-[--color-accent]" : trend === "increasing" ? "text-amber-300" : "text-[--color-dim]"}`}>
+                    <td className={`py-1 text-right ${trend === "decreasing" ? "text-[--color-accent]" : trend === "increasing" ? "text-[--color-warning]" : "text-[--color-dim]"}`}>
                       {trend ?? "-"}</td>
                     <td className="mono py-1 text-right">{best ? best.value.toPrecision(5) : "-"}</td>
                     <td className="mono py-1 text-right text-[--color-dim]">{best?.step ?? "-"}</td>
@@ -52,30 +54,27 @@ function Overview({ run, summary }: { run: Run; summary: RunSummary | null }) {
             </tbody>
           </table>
           {!Object.keys(summary?.latest ?? {}).length && <Empty>no metrics yet</Empty>}
-        </div>
+        </CardSection>
 
         <div className="flex flex-col gap-4">
-          <div className="rounded border border-[--color-border] bg-[--color-panel] p-3">
-            <h3 className="mb-2 text-xs font-semibold uppercase text-[--color-dim]">health</h3>
+          <CardSection title="health">
             {(summary?.health?.warnings ?? []).length === 0
-              ? <div className="text-[12px] text-[--color-accent]">no warnings</div>
+              ? <div className="text-sm text-[--color-success]">no warnings</div>
               : summary?.health?.warnings?.map((w, i) => (
-                <div key={i} className="py-0.5 text-[12px] text-amber-300">⚠ {w}</div>
+                <div key={i} className="py-0.5 text-sm text-[--color-warning]">⚠ {w}</div>
               ))}
-          </div>
-          <div className="rounded border border-[--color-border] bg-[--color-panel] p-3">
-            <h3 className="mb-2 text-xs font-semibold uppercase text-[--color-dim]">config</h3>
-            <pre className="mono scroll-thin max-h-40 overflow-auto text-[11px] text-[--color-dim]">
+          </CardSection>
+          <CardSection title="config">
+            <pre className="mono scroll-thin max-h-40 overflow-auto text-xs text-[--color-dim]">
               {JSON.stringify(run.config, null, 2)}
             </pre>
-          </div>
+          </CardSection>
           {run.env_snapshot && (
-            <div className="rounded border border-[--color-border] bg-[--color-panel] p-3">
-              <h3 className="mb-2 text-xs font-semibold uppercase text-[--color-dim]">env snapshot</h3>
-              <pre className="mono scroll-thin max-h-40 overflow-auto text-[11px] text-[--color-dim]">
+            <CardSection title="env snapshot">
+              <pre className="mono scroll-thin max-h-40 overflow-auto text-xs text-[--color-dim]">
                 {JSON.stringify(run.env_snapshot, null, 2)}
               </pre>
-            </div>
+            </CardSection>
           )}
         </div>
       </div>
@@ -92,10 +91,10 @@ function Metrics({ run }: { run: Run }) {
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
       {names.map((name, i) => (
-        <div key={name} className="rounded border border-[--color-border] bg-[--color-panel] p-3">
+        <div key={name} className="rounded-lg border border-[--color-border] bg-[--color-panel] p-3">
           <div className="mb-1 flex items-baseline gap-2">
-            <span className="mono text-[12px] font-semibold" style={{ color: CHART_COLORS[i % CHART_COLORS.length] }}>{name}</span>
-            <span className="mono text-[11px] text-[--color-dim]">
+            <span className="mono text-sm font-semibold" style={{ color: CHART_COLORS[i % CHART_COLORS.length] }}>{name}</span>
+            <span className="mono text-xs text-[--color-dim]">
               {data?.series[name]?.length ?? 0} pts{live && " · auto-refresh"}
             </span>
           </div>
@@ -110,14 +109,14 @@ function Metrics({ run }: { run: Run }) {
 function Events({ run }: { run: Run }) {
   const events = usePoll(() => api.get<EventItem[]>(`/events?run_id=${run.id}&limit=100`), 5000, [run.id]);
   return (
-    <div className="rounded border border-[--color-border] bg-[--color-panel] p-2">
+    <div className="rounded-lg border border-[--color-border] bg-[--color-panel] p-2">
       {events?.map((e) => (
-        <div key={e.id} className="flex items-center gap-2 border-b border-[--color-border] py-1.5 text-[12px] last:border-0">
+        <div key={e.id} className="flex items-center gap-2 border-b border-[--color-border-subtle] py-1 text-sm last:border-0">
           <StatusBadge status={e.severity} />
-          <span className="mono w-44 shrink-0 text-[10px] text-[--color-dim]">{e.type}</span>
+          <span className="mono w-44 shrink-0 text-xs text-[--color-tertiary]">{e.type}</span>
           <span className="flex-1">{e.message}</span>
-          {e.step != null && <span className="mono text-[10px] text-[--color-dim]">step {e.step}</span>}
-          <span className="text-[10px] text-[--color-dim]">{fmtTs(e.ts)}</span>
+          {e.step != null && <span className="mono text-xs text-[--color-tertiary]">step {e.step}</span>}
+          <span className="text-xs text-[--color-tertiary]">{fmtTs(e.ts)}</span>
         </div>
       ))}
       {events?.length === 0 && <Empty>no events</Empty>}
@@ -125,31 +124,187 @@ function Events({ run }: { run: Run }) {
   );
 }
 
-function Checkpoints({ run }: { run: Run }) {
-  const ckpts = usePoll(() => api.get<Checkpoint[]>(`/runs/${run.id}/checkpoints`), 8000, [run.id]);
+/** Best-checkpoint banner: run-level recommendation, plus experiment-level when grouped. */
+function RecommendBanner({ run }: { run: Run }) {
+  const [rec, setRec] = useState<CheckpointRecommendation | null>(null);
+  const [expRec, setExpRec] = useState<CheckpointRecommendation | null>(null);
+  // 404 (no primary metric / no evaluated checkpoints) is normal -> null
+  usePoll(() =>
+    api.get<CheckpointRecommendation>(`/checkpoints:recommend?run_id=${run.id}`)
+      .then((r) => { setRec(r); return null; })
+      .catch(() => { setRec(null); return null; }), 15000, [run.id]);
+  usePoll(() => {
+    if (!run.experiment_id) return Promise.resolve(null);
+    return api.get<CheckpointRecommendation>(`/checkpoints:recommend?experiment_id=${run.experiment_id}`)
+      .then((r) => { setExpRec(r); return null; })
+      .catch(() => { setExpRec(null); return null; });
+  }, 15000, [run.experiment_id]);
+
+  if (!rec && !expRec) return null;
+  const fmt = (r: CheckpointRecommendation) =>
+    `${r.metric}=${r.value.toPrecision(5)}${r.step != null ? ` @ step ${r.step}` : ""} (${r.direction})`;
   return (
-    <div className="overflow-x-auto rounded border border-[--color-border] bg-[--color-panel]">
-      <table className="w-full text-left text-[12px]">
-        <thead className="text-[10px] uppercase text-[--color-dim]">
+    <div className="mb-3 flex flex-col gap-1 rounded-lg border border-[--color-accent]/40 bg-[--color-accent]/10 px-3 py-2 text-sm">
+      {rec && (
+        <div>
+          <span className="font-semibold text-[--color-accent]">recommended for this run:</span>{" "}
+          <span className="mono">{shortId(rec.checkpoint_id)}</span> {fmt(rec)}
+        </div>
+      )}
+      {expRec && expRec.checkpoint_id !== rec?.checkpoint_id && (
+        <div className="text-[--color-dim]">
+          <span className="font-semibold">experiment best:</span>{" "}
+          <span className="mono">{shortId(expRec.checkpoint_id)}</span> {fmt(expRec)}
+          <Link to={`/runs/${expRec.run_id}`} className="ml-2 text-[--color-accent] hover:underline">(from another run)</Link>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Inline evaluate form for one checkpoint row. */
+function EvaluateForm({ ckpt, onDone }: { ckpt: Checkpoint; onDone: () => void }) {
+  const [command, setCommand] = useState("");
+  const [suite, setSuite] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <form className="flex flex-wrap items-center gap-2 py-1"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        setError("");
+        try {
+          const cmd = command.match(/(?:[^\s"]+|"[^"]*")+/g)?.map((s) => s.replace(/^"|"$/g, "")) ?? [];
+          if (!cmd.length) throw new Error("command is empty");
+          await api.post(`/checkpoints/${ckpt.id}/evaluations`, { command: cmd, suite });
+          onDone();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusy(false);
+        }
+      }}>
+      <input className={`${INPUT} mono flex-1`} value={command} onChange={(e) => setCommand(e.target.value)}
+        placeholder='eval command, e.g. python eval.py  (gets GPUCTL_EVAL_CHECKPOINT)' />
+      <input className={`${INPUT} w-32`} value={suite} onChange={(e) => setSuite(e.target.value)}
+        placeholder="suite" />
+      <Button variant="primary" disabled={busy}>{busy ? "queuing…" : "queue eval"}</Button>
+      {error && <span className="text-xs text-[--color-danger]">{error}</span>}
+    </form>
+  );
+}
+
+function Checkpoints({ run }: { run: Run }) {
+  const [epoch, setEpoch] = useState(0);
+  const ckpts = usePoll(() => api.get<Checkpoint[]>(`/runs/${run.id}/checkpoints`), 8000, [run.id, epoch]);
+  const evals = usePoll(() => api.get<Evaluation[]>(`/evaluations?run_id=${run.id}`), 8000, [run.id, epoch]) ?? [];
+  const [evalFor, setEvalFor] = useState<string | null>(null);
+
+  const evalsByCkpt = useMemo(() => {
+    const m = new Map<string, Evaluation[]>();
+    for (const e of evals) {
+      m.set(e.checkpoint_id, [...(m.get(e.checkpoint_id) ?? []), e]);
+    }
+    return m;
+  }, [evals]);
+
+  return (
+    <div>
+      <RecommendBanner run={run} />
+      <div className="overflow-x-auto rounded-lg border border-[--color-border] bg-[--color-panel]">
+        <table className="w-full text-left text-sm">
+          <thead className="text-xs uppercase text-[--color-dim]">
+            <tr className="border-b border-[--color-border]">
+              <th className="px-2 py-1.5">id</th><th className="px-2 py-1.5">step</th>
+              <th className="px-2 py-1.5">epoch</th><th className="px-2 py-1.5">size</th>
+              <th className="px-2 py-1.5">path</th><th className="px-2 py-1.5">evaluations</th>
+              <th className="px-2 py-1.5">registered</th><th className="px-2 py-1.5" />
+            </tr>
+          </thead>
+          <tbody>
+            {ckpts?.map((c) => {
+              const evs = evalsByCkpt.get(c.id) ?? [];
+              return (
+                <Fragment key={c.id}>
+                  <tr className="h-8 border-t border-[--color-border-subtle] first:border-0">
+                    <td className="mono px-2 py-1 text-xs text-[--color-accent]">{shortId(c.id)}</td>
+                    <td className="mono px-2 py-1">{c.step ?? "-"}</td>
+                    <td className="mono px-2 py-1">{c.epoch ?? "-"}</td>
+                    <td className="px-2 py-1">{fmtBytes(c.size_bytes)}</td>
+                    <td className="mono max-w-[420px] truncate px-2 py-1 text-[--color-dim]">{c.path}</td>
+                    <td className="px-2 py-1 text-xs">
+                      {evs.length === 0 ? <span className="text-[--color-tertiary]">—</span>
+                        : evs.map((e) => (
+                          <span key={e.id} className="mr-2">
+                            <StatusBadge status={e.status} />
+                          </span>
+                        ))}
+                    </td>
+                    <td className="px-2 py-1 text-xs text-[--color-dim]">{fmtTs(c.created_at)}</td>
+                    <td className="px-2 py-1">
+                      <Button onClick={() => setEvalFor(evalFor === c.id ? null : c.id)}>
+                        {evalFor === c.id ? "close" : "evaluate"}
+                      </Button>
+                    </td>
+                  </tr>
+                  {evalFor === c.id && (
+                    <tr className="border-t border-[--color-border-subtle] bg-[--color-panel2]/40">
+                      <td colSpan={8} className="px-2 py-1">
+                        <EvaluateForm ckpt={c} onDone={() => { setEvalFor(null); setEpoch((e) => e + 1); }} />
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+        {ckpts?.length === 0 && <Empty>no checkpoints discovered</Empty>}
+      </div>
+    </div>
+  );
+}
+
+function Evaluations({ run }: { run: Run }) {
+  const evals = usePoll(() => api.get<Evaluation[]>(`/evaluations?run_id=${run.id}`), 8000, [run.id]);
+  const ckpts = usePoll(() => api.get<Checkpoint[]>(`/runs/${run.id}/checkpoints`), 30000, [run.id]) ?? [];
+  const stepOf = useMemo(() => new Map(ckpts.map((c) => [c.id, c.step])), [ckpts]);
+  return (
+    <div className="overflow-x-auto rounded-lg border border-[--color-border] bg-[--color-panel]">
+      <table className="w-full text-left text-sm">
+        <thead className="text-xs uppercase text-[--color-dim]">
           <tr className="border-b border-[--color-border]">
-            <th className="px-2 py-2">id</th><th className="px-2 py-2">step</th><th className="px-2 py-2">epoch</th>
-            <th className="px-2 py-2">size</th><th className="px-2 py-2">path</th><th className="px-2 py-2">registered</th>
+            <th className="px-2 py-1.5">id</th><th className="px-2 py-1.5">ckpt step</th>
+            <th className="px-2 py-1.5">status</th><th className="px-2 py-1.5">metrics</th>
+            <th className="px-2 py-1.5">suite</th><th className="px-2 py-1.5">runtime</th>
+            <th className="px-2 py-1.5">created</th><th className="px-2 py-1.5">job</th>
           </tr>
         </thead>
         <tbody>
-          {ckpts?.map((c) => (
-            <tr key={c.id} className="border-t border-[--color-border]">
-              <td className="mono px-2 py-1.5 text-[--color-accent]">{shortId(c.id)}</td>
-              <td className="mono px-2 py-1.5">{c.step ?? "-"}</td>
-              <td className="mono px-2 py-1.5">{c.epoch ?? "-"}</td>
-              <td className="px-2 py-1.5">{fmtBytes(c.size_bytes)}</td>
-              <td className="mono max-w-[420px] truncate px-2 py-1.5 text-[--color-dim]">{c.path}</td>
-              <td className="px-2 py-1.5 text-[--color-dim]">{fmtTs(c.created_at)}</td>
+          {evals?.map((e) => (
+            <tr key={e.id} className="h-8 border-t border-[--color-border-subtle] first:border-0">
+              <td className="mono px-2 py-1 text-xs text-[--color-accent]">{shortId(e.id)}</td>
+              <td className="mono px-2 py-1">{stepOf.get(e.checkpoint_id) ?? "—"}</td>
+              <td className="px-2 py-1"><StatusBadge status={e.status} /></td>
+              <td className="mono px-2 py-1 text-xs">
+                {Object.entries(e.metrics).map(([k, v]) => `${k}=${v.toPrecision(4)}`).join("  ") || "—"}
+              </td>
+              <td className="px-2 py-1 text-xs text-[--color-dim]">{e.suite || "—"}</td>
+              <td className="mono px-2 py-1 text-xs text-[--color-dim]">
+                {e.runtime_s != null ? `${e.runtime_s.toFixed(0)}s` : "—"}
+              </td>
+              <td className="px-2 py-1 text-xs text-[--color-dim]">{fmtTs(e.created_at)}</td>
+              <td className="px-2 py-1 text-xs">
+                {e.job_id && <Link to={`/jobs/${e.job_id}`} className="mono text-[--color-accent] hover:underline">{shortId(e.job_id)}</Link>}
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
-      {ckpts?.length === 0 && <Empty>no checkpoints discovered</Empty>}
+      {evals?.length === 0 && (
+        <Empty>no evaluations yet — queue one from the Checkpoints tab</Empty>
+      )}
     </div>
   );
 }
@@ -170,13 +325,24 @@ export function RunDetail() {
   if (!run) return <div className="text-[--color-dim]">loading…</div>;
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-3">
-        {run.job_id && <Link to={`/jobs/${run.job_id}`} className="text-[--color-dim] hover:text-[--color-fg]">← job</Link>}
-        <h1 className="text-lg font-semibold">{run.name || run.id}</h1>
-        <StatusBadge status={run.status} pulse />
-        <span className="mono text-[11px] text-[--color-dim]">{run.source}</span>
-        <span className="mono text-[12px] text-[--color-dim]">{run.id}</span>
-      </div>
+      <PageHeader
+        breadcrumbs={[{ label: "Runs", to: "/runs" }, { label: run.name || shortId(run.id) }]}
+        title={run.name || run.id}
+        subtitle={run.source}
+        status={run.status}
+        id={run.id}
+        actions={<>
+          {run.job_id && (
+            <Link to={`/jobs/${run.job_id}`}>
+              <Button>job →</Button>
+            </Link>
+          )}
+          {run.node_id && (
+            <Link to="/nodes">
+              <Button>node →</Button>
+            </Link>
+          )}
+        </>} />
 
       <div className="flex gap-1 border-b border-[--color-border]">
         {TABS.map((t) => (
@@ -193,6 +359,7 @@ export function RunDetail() {
       {tab === "Metrics" && <Metrics run={run} />}
       {tab === "Events" && <Events run={run} />}
       {tab === "Checkpoints" && <Checkpoints run={run} />}
+      {tab === "Evaluations" && <Evaluations run={run} />}
     </div>
   );
 }
