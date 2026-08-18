@@ -1,0 +1,27 @@
+[project]
+name = "gpuctl-cli"
+version = "0.1.0"
+description = "GPUPlane CLI (gpuctl)"
+requires-python = ">=3.12"
+dependencies = [
+    "gpuctl-common",
+    "gpuctl-tbreader",
+    "typer>=0.15",
+    "httpx>=0.28",
+    "rich>=13.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+server = ["gpuctl-server"]
+agent = ["gpuctl-agent"]
+
+[project.scripts]
+gpuctl = "gpuctl_cli.main:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gpuctl_cli"]
