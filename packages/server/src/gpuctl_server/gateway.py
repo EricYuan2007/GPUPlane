@@ -146,10 +146,11 @@ async def _handle(ctx: AppCtx, node_id: str, m) -> None:  # noqa: C901
 
     elif isinstance(m, SysMetricsMsg):
         b = m.batch
-        if await store.insert_node_metrics_once(
-            db, f"sys_metrics:{node_id}", b.seq, [(p.ts, p.name, p.value) for p in b.points]
-        ):
-            pass
+        pts = [(p.ts, p.name, p.value) for p in b.points]
+        if await store.insert_node_metrics_once(db, f"sys_metrics:{node_id}", b.seq, pts):
+            node = await store.get_node(db, node_id)
+            online = node is not None and node.status.value == "ONLINE"
+            await detector.detect_on_sys_metrics(db, ctx.bus, node_id, online, pts)
 
     elif isinstance(m, RunMetricsMsg):
         mb = m.batch
