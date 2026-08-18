@@ -1,0 +1,589 @@
+"""Server API e2e over ASGI (no agent): auth, SDK run lifecycle, metrics dedup,
+checkpoints, events, log tail ordering — the M0/M3 acceptance surface."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from starlette.testclient import TestClient
+
+from gpuctl_common.models import ServerConfig, TokenEntry
+from gpuctl_server.app import create_app
+
+WRITE = {"Authorization": "Bearer t-write"}
+SDK = {"Authorization": "Bearer t-sdk"}
+
+
+@pytest.fixture()
+def client(tmp_path):
+    cfg = ServerConfig(
+        data_dir=str(tmp_path),
+        tokens=[
+            TokenEntry(name="admin", token="t-write", scope="write"),
+            TokenEntry(name="sdk", token="t-sdk", scope="sdk"),
+            TokenEntry(name="reader", token="t-read", scope="read"),
+        ],
+    )
+    app = create_app(cfg)
+    with TestClient(app) as c:
+        yield c
+
+
+def test_health_open(client):
+    r = client.get("/api/v1/health")
+    assert r.status_code == 200
+
+
+def test_auth_required(client):
+    assert client.get("/api/v1/jobs").status_code == 401
+    assert client.get("/api/v1/jobs", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.get("/api/v1/jobs", headers=WRITE).status_code == 200
+    # token as query param also works
+    assert client.get("/api/v1/jobs?token=t-read").status_code == 200
+
+
+def test_sdk_cannot_submit_job(client):
+    r = client.post("/api/v1/jobs", headers=SDK, json={"name": "x", "command": ["true"]})
+    assert r.status_code == 403
+    r = client.post("/api/v1/jobs", headers=WRITE, json={"name": "x", "command": ["true"]})
+    assert r.status_code == 200
+    assert r.json()["status"] == "QUEUED"
+
+
+def test_write_token_can_use_sdk_endpoints(client):
+    r = client.post("/api/v1/runs", headers=WRITE, json={"name": "w", "project": "p"})
+    assert r.status_code == 200
+
+
+def test_sdk_run_lifecycle(client):
+    r = client.post(
+        "/api/v1/runs",
+        headers=SDK,
+        json={"name": "bare-run", "project": "demo", "experiment": "e1", "config": {"lr": 1e-3}},
+    )
+    assert r.status_code == 200
+    run = r.json()
+    assert run["source"] == "sdk"
+    assert run["status"] == "RUNNING"
+    rid = run["id"]
+
+    pts = [
+        {"name": "train/loss", "ts": 1000, "value": 0.5, "step": 1},
+        {"name": "train/loss", "ts": 2000, "value": 0.4, "step": 2},
+        {"name": "eval/acc", "ts": 2000, "value": 0.91, "step": 2},
+    ]
+    r = client.post(
+        f"/api/v1/runs/{rid}/metrics:batch", headers=SDK, json={"run_id": rid, "seq": 1, "points": pts}
+    )
+    assert r.json() == {"accepted": 3, "dedup": False}
+
+    # replay of the same batch must dedup
+    r = client.post(
+        f"/api/v1/runs/{rid}/metrics:batch", headers=SDK, json={"run_id": rid, "seq": 1, "points": pts}
+    )
+    assert r.json() == {"accepted": 0, "dedup": True}
+
+    s = client.get(f"/api/v1/runs/{rid}/summary", headers=WRITE).json()
+    assert s["latest"]["train/loss"] == 0.4
+    assert s["latest"]["eval/acc"] == 0.91
+    assert s["best"]["eval/acc"]["value"] == 0.91  # direction heuristic: maximize
+    assert s["progress"]["step"] == 2
+
+    m = client.get(f"/api/v1/runs/{rid}/metrics?names=train/loss", headers=WRITE).json()
+    assert len(m["series"]["train/loss"]) == 2
+
+    r = client.post(
+        f"/api/v1/runs/{rid}/checkpoints",
+        headers=SDK,
+        json={"path": "/tmp/ckpt-2", "step": 2, "size_bytes": 123},
+    )
+    assert r.status_code == 200
+    ck = client.get(f"/api/v1/runs/{rid}/checkpoints", headers=WRITE).json()
+    assert len(ck) == 1 and ck[0]["step"] == 2
+
+    r = client.post(f"/api/v1/runs/{rid}/events", headers=SDK, json={"message": "phase-1-done", "step": 2})
+    assert r.status_code == 200
+    evs = client.get(f"/api/v1/events?run_id={rid}", headers=WRITE).json()
+    assert any(e["message"] == "phase-1-done" for e in evs)
+    assert any(e["type"] == "RUN_STARTED" for e in evs)
+
+    r = client.post(f"/api/v1/runs/{rid}/finish", headers=SDK, json={"status": "SUCCEEDED"})
+    assert r.json()["status"] == "SUCCEEDED"
+    # idempotent
+    r = client.post(f"/api/v1/runs/{rid}/finish", headers=SDK, json={"status": "FAILED"})
+    assert r.json()["status"] == "SUCCEEDED"
+    run2 = client.get(f"/api/v1/runs/{rid}", headers=WRITE).json()
+    assert run2["status"] == "SUCCEEDED"
+    assert run2["finished_at"] is not None
+
+
+def test_import_source_run(client):
+    r = client.post("/api/v1/runs", headers=WRITE, json={"name": "old-run", "source": "import"})
+    assert r.status_code == 200
+    assert r.json()["source"] == "import"
+
+
+def test_error_envelope(client):
+    r = client.get("/api/v1/runs/run_nope", headers=WRITE)
+    assert r.status_code == 404
+    body = r.json()
+    assert body["error"]["code"]
+    assert body["error"]["message"]
+
+
+def test_checkpoint_path_absolutize():
+    from gpuctl_server.routes.checkpoints import absolutize
+
+    # relative path + job working_dir -> joined (matches agent watcher's absolute path)
+    assert absolutize("checkpoints/ckpt-10", "/home/u/proj") == "/home/u/proj/checkpoints/ckpt-10"
+    assert absolutize("./ckpt", "/w") == "/w/ckpt"
+    # absolute or no working_dir -> untouched
+    assert absolutize("/abs/ckpt", "/w") == "/abs/ckpt"
+    assert absolutize("rel/ckpt", None) == "rel/ckpt"
+    assert absolutize("rel/ckpt", "") == "rel/ckpt"
+
+
+def test_agent_registry_steal_on_reconnect():
+    """A node must have exactly one live agent socket: re-hello returns the stale
+    conn so the gateway can close it (zombie agents would keep the node ONLINE)."""
+    from gpuctl_server.ctx import AgentConn, AgentRegistry
+
+    reg = AgentRegistry()
+    a, b = AgentConn(node_id="n1", ws=object()), AgentConn(node_id="n1", ws=object())
+    assert reg.register(a) is None
+    assert reg.register(b) is a  # stale conn handed back for closing
+    assert reg.online_node_ids() == {"n1"}
+    assert reg.get("n1") is b
+    assert reg.register(b) is None  # same conn re-registered: no steal
+    reg.unregister("n1", a)  # stale unregister must not evict the live conn
+    assert reg.get("n1") is b
+    reg.unregister("n1", b)
+    assert reg.get("n1") is None
+
+
+def test_nan_metric_lifecycle(client):
+    """NaN loss must round-trip the ingest path (SQLite stores NaN as NULL — the
+    'nan' text sentinel keeps the NOT NULL column), surface as null in series
+    JSON, and fire LOSS_NAN."""
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": "nan-run", "project": "p"}).json()["id"]
+    pts = [
+        {"name": "train/loss", "ts": 1000, "value": 0.5, "step": 1},
+        {"name": "train/loss", "ts": 2000, "value": float("nan"), "step": 2},
+    ]
+    r = client.post(
+        f"/api/v1/runs/{rid}/metrics:batch",
+        content=json.dumps({"run_id": rid, "seq": 1, "points": pts}),
+        headers={**SDK, "Content-Type": "application/json"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json() == {"accepted": 2, "dedup": False}
+
+    m = client.get(f"/api/v1/runs/{rid}/metrics", headers=WRITE).json()
+    assert [p[2] for p in m["series"]["train/loss"]] == [0.5, None]
+
+    evs = client.get(f"/api/v1/events?run_id={rid}", headers=WRITE).json()
+    assert any(e["type"] == "LOSS_NAN" and e["severity"] == "critical" for e in evs)
+
+
+def test_api_validation_bounds(client):
+    """Garbage inputs must 422, never 500 (SQLite int64 overflow) and never
+    silently accept nonsense (negative gpu, empty name, bogus source)."""
+    # priority/ts/step beyond int64 -> 422 (would otherwise be a 500 from sqlite)
+    r = client.post(
+        "/api/v1/jobs", headers=WRITE, json={"name": "x", "command": ["true"], "priority": 10**30}
+    )
+    assert r.status_code == 422, r.text
+    # negative gpu / zero-or-negative attempts / empty name
+    assert (
+        client.post(
+            "/api/v1/jobs", headers=WRITE, json={"name": "x", "command": ["true"], "resources": {"gpu": -1}}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/v1/jobs", headers=WRITE, json={"name": "x", "command": ["true"], "max_attempts": 0}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post("/api/v1/jobs", headers=WRITE, json={"name": "", "command": ["true"]}).status_code == 422
+    )
+    # list bounds: negative limit and absurd cursors are rejected
+    assert client.get("/api/v1/jobs?limit=-1", headers=WRITE).status_code == 422
+    assert client.get("/api/v1/jobs?before=10**30", headers=WRITE).status_code == 422
+    assert client.get("/api/v1/events?limit=-1", headers=WRITE).status_code == 422
+    assert client.get("/api/v1/runs?limit=-1", headers=WRITE).status_code == 422
+    # sdk-run source must be one of the known values
+    assert (
+        client.post(
+            "/api/v1/runs", headers=SDK, json={"name": "s", "project": "p", "source": "bogus"}
+        ).status_code
+        == 422
+    )
+    # metric batch with absurd ts/seq/step -> 422, not 500
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": "b", "project": "p"}).json()["id"]
+    body = {
+        "run_id": rid,
+        "seq": 10**30,
+        "points": [{"name": "m", "ts": 10**30, "value": 1.0, "step": 10**30}],
+    }
+    r = client.post(
+        f"/api/v1/runs/{rid}/metrics:batch",
+        content=json.dumps(body),
+        headers={**SDK, "Content-Type": "application/json"},
+    )
+    assert r.status_code == 422, r.text
+    # checkpoint with negative step / size
+    r = client.post(
+        f"/api/v1/runs/{rid}/checkpoints",
+        headers=SDK,
+        json={"path": "/tmp/ck.pt", "step": -5, "size_bytes": -1},
+    )
+    assert r.status_code == 422, r.text
+
+
+def test_envelope_consistency(client):
+    """Every failure mode speaks the app envelope {error:{code,message}}."""
+    # malformed JSON -> 422 envelope (pydantic's raw {"detail": ...} is leaky)
+    r = client.post(
+        "/api/v1/jobs",
+        content="{not json",
+        headers={"Authorization": "Bearer t-write", "Content-Type": "application/json"},
+    )
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "validation_error"
+    # unknown route -> 404 envelope (was FastAPI's {"detail": "Not Found"})
+    r = client.get("/api/v1/nonexistent-route", headers=WRITE)
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "not_found"
+    # wrong verb on a known path -> 405 envelope (was {"detail": "Method Not Allowed"})
+    r = client.delete("/api/v1/jobs", headers=WRITE)
+    assert r.status_code == 405
+    assert r.json()["error"]["code"] == "method_not_allowed"
+
+
+def test_checkpoint_replay_same_id(client):
+    """Replaying the same (run_id, path) must upsert, returning the ORIGINAL id
+    (a phantom id would break best.checkpoint_id links and double-register)."""
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": "ck", "project": "p"}).json()["id"]
+    body = {"path": "/tmp/ckpt-10", "step": 10, "size_bytes": 1234}
+    first = client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK, json=body)
+    second = client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK, json={**body, "size_bytes": 9999})
+    assert first.status_code == second.status_code == 200
+    assert second.json()["id"] == first.json()["id"]
+    assert second.json()["size_bytes"] == 9999  # update merged, id kept
+    ckpts = client.get(f"/api/v1/runs/{rid}/checkpoints", headers=WRITE).json()
+    assert len(ckpts) == 1
+    assert ckpts[0]["id"] == first.json()["id"]
+
+
+def test_ingest_cursor_not_burned_on_failure(tmp_path, monkeypatch):
+    """A batch whose insert fails must NOT consume the ingest cursor: the SDK
+    retries the same seq and the data lands (cursor-then-insert would have
+    deduped the retry and silently lost the batch forever)."""
+    import asyncio
+
+    from gpuctl_common.models import MetricPoint
+    from gpuctl_server import store
+    from gpuctl_server.db import Database
+
+    async def run():
+        db = Database(tmp_path / "t.db")
+        await db.connect()
+        try:
+            pts = [MetricPoint(name="m", ts=1, value=1.0)]
+            original = store._insert_metrics_rows
+            calls = {"n": 0}
+
+            async def boom(conn, run_id, points):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise RuntimeError("disk full")
+                await original(conn, run_id, points)
+
+            monkeypatch.setattr(store, "_insert_metrics_rows", boom)
+            with pytest.raises(RuntimeError):
+                await store.insert_metrics_once(db, "run_x", 1, pts)
+            # retry of the SAME seq must be accepted (not deduped as replayed)
+            assert await store.insert_metrics_once(db, "run_x", 1, pts) is True
+            rows = await db.fetchall("SELECT value FROM metrics_raw WHERE run_id=?", ("run_x",))
+            assert [r["value"] for r in rows] == [1.0]
+            # later seqs accepted, earlier deduped
+            assert await store.insert_metrics_once(db, "run_x", 2, pts) is True
+            assert await store.insert_metrics_once(db, "run_x", 2, pts) is False
+            assert await store.insert_metrics_once(db, "run_x", 1, pts) is False
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_metrics_limit_takes_latest_and_trend_tracks_recent(client):
+    """LIMIT must clip the OLDEST points (charts/trends want the recent window),
+    and trend must evolve as the run progresses instead of freezing on the
+    first 20 points of the run."""
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": "lim", "project": "p"}).json()["id"]
+
+    # 5 points, limit=3 -> the LATEST 3 (ascending), not the earliest
+    pts = [{"name": "m", "ts": 1000 + i * 1000, "value": float(i), "step": i} for i in range(5)]
+    client.post(
+        f"/api/v1/runs/{rid}/metrics:batch", headers=SDK, json={"run_id": rid, "seq": 1, "points": pts}
+    )
+    q = client.get(f"/api/v1/runs/{rid}/metrics?names=m&limit=3", headers=WRITE).json()
+    assert [p[1] for p in q["series"]["m"]] == [2, 3, 4]
+
+    # 20 descending points -> decreasing; then a sharp rise -> trend flips
+    seq = 2
+    pts2 = [
+        {"name": "m", "ts": 100000 + i * 1000, "value": 0.5 * (0.9**i), "step": 100 + i} for i in range(20)
+    ]
+    client.post(
+        f"/api/v1/runs/{rid}/metrics:batch", headers=SDK, json={"run_id": rid, "seq": seq, "points": pts2}
+    )
+    seq += 1
+    s = client.get(f"/api/v1/runs/{rid}/summary", headers=WRITE).json()
+    assert s["trend"]["m"] == "decreasing"
+
+    pts3 = [{"name": "m", "ts": 200000 + i * 1000, "value": 20.0 + i * 10, "step": 500 + i} for i in range(5)]
+    client.post(
+        f"/api/v1/runs/{rid}/metrics:batch", headers=SDK, json={"run_id": rid, "seq": seq, "points": pts3}
+    )
+    s = client.get(f"/api/v1/runs/{rid}/summary", headers=WRITE).json()
+    assert s["trend"]["m"] == "increasing", s["trend"]
+
+
+def test_step_filters_apply_before_limit(client):
+    """step_from/step_to must clip the data BEFORE the row limit: a narrow step
+    window over a long run returns exactly that window. (缺陷 15：the old
+    DESC-limit-first ordering could filter everything out or leak wrong steps.)"""
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": "sf", "project": "p"}).json()["id"]
+    pts = [{"name": "m", "ts": 1000 + i * 1000, "value": float(i), "step": i} for i in range(5)]
+    client.post(
+        f"/api/v1/runs/{rid}/metrics:batch", headers=SDK, json={"run_id": rid, "seq": 1, "points": pts}
+    )
+    q = client.get(f"/api/v1/runs/{rid}/metrics?names=m&step_from=0&step_to=1&limit=3", headers=WRITE).json()
+    assert [p[1] for p in q["series"]["m"]] == [0, 1]  # not [], not [0..4]
+
+
+def test_ensure_project_concurrent_race(tmp_path):
+    """Two registrations of the same project racing must both succeed with the
+    same id — INSERT-ON-CONFLICT-first, not SELECT-then-INSERT (缺陷 16：the
+    loser raised IntegrityError -> 500)."""
+    import asyncio
+
+    from gpuctl_server import store
+    from gpuctl_server.db import Database
+
+    async def run():
+        db = Database(tmp_path / "t.db")
+        await db.connect()
+        try:
+            a, b = await asyncio.gather(
+                store.ensure_project(db, "shared"), store.ensure_project(db, "shared")
+            )
+            assert a == b
+            rows = await db.fetchall("SELECT id FROM projects WHERE name=?", ("shared",))
+            assert len(rows) == 1
+            # same pattern for experiments (UNIQUE(project_id, name))
+            a2, b2 = await asyncio.gather(
+                store.ensure_experiment(db, a, "exp"), store.ensure_experiment(db, a, "exp")
+            )
+            assert a2 == b2
+            rows = await db.fetchall("SELECT id FROM experiments WHERE name=?", ("exp",))
+            assert len(rows) == 1
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_backup_filename_unique_per_call(client):
+    """Two backups in the same second must not clobber each other (缺陷 17)."""
+    from pathlib import Path
+
+    r1 = client.post("/api/v1/admin/backup", headers=WRITE).json()
+    r2 = client.post("/api/v1/admin/backup", headers=WRITE).json()
+    assert r1["backup"] != r2["backup"]
+    assert Path(r1["backup"]).is_file()
+    assert Path(r2["backup"]).is_file()
+
+
+def test_graceful_disconnect_keeps_jobs_running(tmp_path):
+    """P11: a graceful ws close (agent restart) must NOT mark jobs LOST — the
+    agent's spooled CANCELLED/SUCCEEDED frames are ground truth on reconnect.
+    An abrupt disconnect still marks LOST immediately."""
+    import asyncio
+
+    from gpuctl_common.enums import JobStatus, RunSource, RunStatus
+    from gpuctl_common.models import HardwareInfo, JobSubmit, ServerConfig
+    from gpuctl_server import store
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.db import Database
+    from gpuctl_server.gateway import _on_agent_disconnect
+    from gpuctl_server.pubsub import PubSub
+
+    async def run():
+        db = Database(tmp_path / "t.db")
+        await db.connect()
+        try:
+            node = await store.upsert_node(db, "n1", "0.1.0", HardwareInfo(), labels=[])
+            job = await store.create_job(db, JobSubmit(name="j", command=["true"]))
+            await store.update_job_status(db, job.id, JobStatus.RUNNING, node_id=node.id)
+            run_row = await store.create_run(
+                db, job_id=job.id, attempt=1, node_id=node.id, source=RunSource.JOB, name="j#1"
+            )
+            await store.update_run(db, run_row.id, status=RunStatus.RUNNING.value)
+            ctx = AppCtx(config=ServerConfig(data_dir=str(tmp_path)), db=db, bus=PubSub())
+
+            # graceful close: node offline, job stays RUNNING (spool will tell the truth)
+            await _on_agent_disconnect(ctx, node.id, graceful=True)
+            assert (await store.get_job(db, job.id)).status == JobStatus.RUNNING
+            assert (await store.get_node(db, node.id)).status.value == "OFFLINE"
+
+            # abrupt disconnect (crash / kill -9): job marked LOST immediately
+            await _on_agent_disconnect(ctx, node.id, graceful=False)
+            assert (await store.get_job(db, job.id)).status == JobStatus.LOST
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_dispatch_injects_sdk_token_only(tmp_path):
+    """P9: jobs receive an sdk-scope ingest token — never the write-scope admin
+    token (which would let job code submit/cancel/backup). No sdk token
+    configured -> no GPUCTL_TOKEN at all (spooled ingest), not admin creds."""
+    import asyncio
+
+    from gpuctl_common.models import (
+        HardwareInfo,
+        JobResources,
+        JobSubmit,
+        ServerConfig,
+        TokenEntry,
+    )
+    from gpuctl_common.ws import DispatchMsg
+    from gpuctl_server import store
+    from gpuctl_server.ctx import AgentConn, AppCtx
+    from gpuctl_server.db import Database
+    from gpuctl_server.pubsub import PubSub
+    from gpuctl_server.scheduler import Scheduler
+
+    async def run():
+        db = Database(tmp_path / "t.db")
+        await db.connect()
+        try:
+            node = await store.upsert_node(db, "n1", "0.1.0", HardwareInfo(), labels=[])
+            sent: list[str] = []
+
+            class FakeWs:
+                async def send_text(self, msg: str) -> None:
+                    sent.append(msg)
+
+            # sdk-scope token configured: it is injected
+            ctx = AppCtx(
+                config=ServerConfig(
+                    data_dir=str(tmp_path),
+                    tokens=[
+                        TokenEntry(name="admin", token="t-admin-write", scope="write"),
+                        TokenEntry(name="ingest", token="t-sdk", scope="sdk"),
+                    ],
+                ),
+                db=db,
+                bus=PubSub(),
+            )
+            ctx.agents.register(AgentConn(node_id=node.id, ws=FakeWs()))
+            await store.create_job(
+                db,
+                JobSubmit(name="j", command=["true"], resources=JobResources(gpu=0, cpu_only=True)),
+            )
+            await Scheduler(ctx)._dispatch_next()
+            dispatched = DispatchMsg.model_validate_json(sent[0])
+            assert dispatched.payload.token_sdk == "t-sdk"
+
+            # write-only config: token_sdk must be None (old code injected t-admin-write)
+            sent.clear()
+            ctx2 = AppCtx(
+                config=ServerConfig(
+                    data_dir=str(tmp_path),
+                    tokens=[TokenEntry(name="admin", token="t-admin-write", scope="write")],
+                ),
+                db=db,
+                bus=PubSub(),
+            )
+            ctx2.agents.register(AgentConn(node_id=node.id, ws=FakeWs()))
+            job2 = await store.create_job(
+                db,
+                JobSubmit(name="j2", command=["true"], resources=JobResources(gpu=0, cpu_only=True)),
+            )
+            await Scheduler(ctx2)._dispatch_next()
+            dispatched2 = DispatchMsg.model_validate_json(sent[0])
+            assert dispatched2.payload.job.id == job2.id
+            assert dispatched2.payload.token_sdk is None
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_dispatch_skips_unschedulable_head_of_line(tmp_path):
+    """HOL fix (4b): a GPU job at the head of the queue with no free slot must
+    not block schedulable jobs behind it — one tick skips it and dispatches the
+    cpu job, leaving the GPU job QUEUED for when a slot frees."""
+    import asyncio
+
+    from gpuctl_common.enums import JobStatus
+    from gpuctl_common.models import GpuInfo, HardwareInfo, JobResources, JobSubmit, ServerConfig
+    from gpuctl_common.ws import DispatchMsg
+    from gpuctl_server import store
+    from gpuctl_server.ctx import AgentConn, AppCtx
+    from gpuctl_server.db import Database
+    from gpuctl_server.pubsub import PubSub
+    from gpuctl_server.scheduler import Scheduler
+
+    async def run():
+        db = Database(tmp_path / "t.db")
+        await db.connect()
+        try:
+            node = await store.upsert_node(
+                db, "n1", "0.1.0", HardwareInfo(gpus=[GpuInfo(index=0, model="RTX", vram_mb=8192)]), labels=[]
+            )
+            slots = await store.list_slots(db, node.id)
+            assert len(slots) == 1
+            await db.execute(
+                "UPDATE gpu_slots SET owner_job_id=? WHERE id=?", ("job_holder", slots[0].id)
+            )  # the only GPU is busy
+
+            ctx = AppCtx(config=ServerConfig(data_dir=str(tmp_path)), db=db, bus=PubSub())
+            sent: list[str] = []
+
+            class FakeWs:
+                async def send_text(self, msg: str) -> None:
+                    sent.append(msg)
+
+            ctx.agents.register(AgentConn(node_id=node.id, ws=FakeWs()))
+
+            gpu_job = await store.create_job(db, JobSubmit(name="gpu-head", command=["true"], priority=100))
+            cpu_job = await store.create_job(
+                db,
+                JobSubmit(
+                    name="cpu-behind",
+                    command=["true"],
+                    priority=0,
+                    resources=JobResources(gpu=0, cpu_only=True),
+                ),
+            )
+
+            await Scheduler(ctx)._dispatch_next()
+            assert len(sent) == 1, "exactly one dispatch per tick"
+            dispatched = DispatchMsg.model_validate_json(sent[0])
+            assert dispatched.payload.job.id == cpu_job.id
+            assert dispatched.payload.allocated_gpu_indexes == []
+            assert (await store.get_job(db, gpu_job.id)).status == JobStatus.QUEUED
+            assert (await store.get_job(db, cpu_job.id)).status == JobStatus.DISPATCHING
+        finally:
+            await db.close()
+
+    asyncio.run(run())

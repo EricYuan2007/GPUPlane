@@ -1,0 +1,284 @@
+"""Agent-side units: spool replay semantics, seq registry, runner e2e."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+
+from gpuctl_agent.runner import RunnerManager
+from gpuctl_agent.seqreg import SeqRegistry
+from gpuctl_agent.spool import Spool
+from gpuctl_common.models import DispatchJob, Job, JobSubmit
+
+
+def test_spool_append_take_roundtrip(tmp_path):
+    s = Spool(tmp_path)
+    s.append("logs:job_1:stdout", {"seq": 1, "lines": ["a"]})
+    s.append("logs:job_1:stdout", {"seq": 2, "lines": ["b"]})
+    msgs = s.take("logs:job_1:stdout")
+    assert [m["seq"] for m in msgs] == [1, 2]
+    assert s.take("logs:job_1:stdout") == []
+    # appends after take land in a fresh file (replay-safety)
+    s.append("logs:job_1:stdout", {"seq": 3, "lines": ["c"]})
+    assert [m["seq"] for m in s.take("logs:job_1:stdout")] == [3]
+
+
+def test_spool_stream_names_sanitized(tmp_path):
+    s = Spool(tmp_path)
+    s.append("logs:job_1:stderr", {"x": 1})
+    files = list(tmp_path.glob("*.jsonl"))
+    assert files and ":" not in files[0].name
+
+
+def test_seqreg_seed_and_add():
+    r = SeqRegistry()
+    r.seed({"logs:job_1:stdout": 200, "run_metrics:run_1": 50})
+    # seed never moves a counter backwards
+    r.seed({"logs:job_1:stdout": 100})
+    assert r.add("logs:job_1:stdout", 10) == 210
+    assert r.add("run_metrics:run_1", 5) == 55
+    assert r.add("new-stream", 1) == 1
+
+
+def _dispatch(command: list[str], tmp_path) -> DispatchJob:
+    spec = JobSubmit(name="t", command=command, working_dir=str(tmp_path))
+    job = Job(
+        id="job_test1", name=spec.name, command=spec.command, working_dir=spec.working_dir, created_at=0
+    )
+    return DispatchJob(job=job, run_id="run_test1", attempt=1, allocated_gpu_indexes=[], token_sdk="")
+
+
+async def test_runner_success_e2e(tmp_path):
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    mgr = RunnerManager(tmp_path, send, SeqRegistry())
+    payload = _dispatch(
+        [sys.executable, "-c", "import sys; print('hello-out'); print('hello-err', file=sys.stderr)"],
+        tmp_path,
+    )
+    await mgr.start_job(payload, server_http="http://x", sdk_token="", cuda_version="", driver="")
+    for _ in range(100):
+        if "job_test1" not in mgr.running:
+            break
+        await asyncio.sleep(0.1)
+    assert "job_test1" not in mgr.running
+
+    statuses = [m for m in sent if m["type"] == "job_status"]
+    assert statuses[0]["status"] == "RUNNING"
+    assert statuses[-1]["status"] == "SUCCEEDED"
+    assert statuses[-1]["exit_code"] == 0
+
+    log_msgs = [m for m in sent if m["type"] == "log_batch"]
+    stdout_lines = [ln for m in log_msgs if m["stream"] == "stdout" for ln in m["lines"]]
+    stderr_lines = [ln for m in log_msgs if m["stream"] == "stderr" for ln in m["lines"]]
+    assert "hello-out" in stdout_lines
+    assert "hello-err" in stderr_lines
+    # per-stream seqs are monotonic starting at 1
+    stdout_seqs = [m["seq"] for m in log_msgs if m["stream"] == "stdout"]
+    assert stdout_seqs == sorted(stdout_seqs) and stdout_seqs[0] == 1
+
+    out_file = tmp_path / "job_test1" / "attempt-1" / "stdout.log"
+    assert "hello-out" in out_file.read_text()
+
+
+async def test_runner_cancel_kills_process(tmp_path):
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    mgr = RunnerManager(tmp_path, send, SeqRegistry())
+    payload = _dispatch([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path)
+    await mgr.start_job(payload, server_http="http://x", sdk_token="", cuda_version="", driver="")
+    await asyncio.sleep(0.3)
+    await mgr.cancel("job_test1")
+    for _ in range(100):
+        if "job_test1" not in mgr.running:
+            break
+        await asyncio.sleep(0.1)
+    statuses = [m for m in sent if m["type"] == "job_status"]
+    assert statuses[-1]["status"] == "CANCELLED"
+
+
+async def test_runner_failure_exit_code(tmp_path):
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    mgr = RunnerManager(tmp_path, send, SeqRegistry())
+    payload = _dispatch([sys.executable, "-c", "import sys; sys.exit(3)"], tmp_path)
+    await mgr.start_job(payload, server_http="http://x", sdk_token="", cuda_version="", driver="")
+    for _ in range(100):
+        if "job_test1" not in mgr.running:
+            break
+        await asyncio.sleep(0.1)
+    statuses = [m for m in sent if m["type"] == "job_status"]
+    assert statuses[-1]["status"] == "FAILED"
+    assert statuses[-1]["exit_code"] == 3
+    assert statuses[-1]["failure_reason"] == "EXIT_CODE"
+
+
+async def test_runner_detects_oom_in_logs(tmp_path):
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    mgr = RunnerManager(tmp_path, send, SeqRegistry())
+    payload = _dispatch(
+        [
+            sys.executable,
+            "-c",
+            "print('torch.cuda.OutOfMemoryError: CUDA out of memory'); import sys; sys.exit(1)",
+        ],
+        tmp_path,
+    )
+    await mgr.start_job(payload, server_http="http://x", sdk_token="", cuda_version="", driver="")
+    for _ in range(100):
+        if "job_test1" not in mgr.running:
+            break
+        await asyncio.sleep(0.1)
+    statuses = [m for m in sent if m["type"] == "job_status"]
+    assert statuses[-1]["failure_reason"] == "OOM"
+
+
+async def test_runner_missing_working_dir_is_dispatch_failed(tmp_path):
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    mgr = RunnerManager(tmp_path, send, SeqRegistry())
+    payload = _dispatch(["true"], tmp_path)
+    payload.job.working_dir = str(tmp_path / "does-not-exist")
+    await mgr.start_job(payload, server_http="http://x", sdk_token="", cuda_version="", driver="")
+    statuses = [m for m in sent if m["type"] == "job_status"]
+    assert statuses[-1]["status"] == "FAILED"
+    assert statuses[-1]["failure_reason"] == "DISPATCH_FAILED"
+
+
+def test_ckpt_primer_skips_preexisting(tmp_path, monkeypatch):
+    """Shared watch dir: checkpoints from earlier runs must not be attributed to a
+    newly attached run; rewrites after attach and brand-new dirs must register."""
+    import asyncio
+
+    from gpuctl_agent import ckpt
+
+    monkeypatch.setattr(ckpt, "STABLE_S", 0.0)
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    d = tmp_path / "checkpoints"
+    (d / "checkpoint-100").mkdir(parents=True)
+    (d / "checkpoint-100" / "model.pt").write_text("x")
+
+    watcher = ckpt.CkptWatcher(send)
+    watcher.attach("run_1", str(tmp_path), ["checkpoints"])
+    w = watcher.watches["run_1"]
+
+    asyncio.run(watcher._scan(w))
+    assert sent == []  # pre-existing checkpoint-100 not reported
+
+    (d / "checkpoint-200").mkdir()  # new checkpoint after attach
+    (d / "checkpoint-200" / "model.pt").write_text("y")
+    asyncio.run(watcher._scan(w))
+    assert [m["step"] for m in sent] == [200]
+
+    (d / "checkpoint-100" / "model.pt").write_text("xx")  # size change -> rewrite detected
+    asyncio.run(watcher._scan(w))
+    assert [m["step"] for m in sent] == [200, 100]
+
+
+async def test_runner_injects_sdk_pythonpath(tmp_path):
+    """Zero-install SDK: `import gpuctl` must work inside the job even though the
+    job runs a bare python (agent injects its own SDK src via PYTHONPATH), and an
+    explicit job-level PYTHONPATH must win over the injection."""
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    async def run(payload, expected_state):
+        mgr = RunnerManager(tmp_path, send, SeqRegistry())
+        await mgr.start_job(payload, server_http="http://x", sdk_token="t", cuda_version="", driver="")
+        for _ in range(100):
+            if "job_test1" not in mgr.running:
+                break
+            await asyncio.sleep(0.1)
+        log_msgs = [m for m in sent if m["type"] == "log_batch"]
+        return "\n".join(ln for m in log_msgs for ln in m["lines"])
+
+    # default: sdk importable, attached to the injected run id
+    out = await run(
+        _dispatch(
+            [
+                sys.executable,
+                "-c",
+                "import gpuctl, os; print('PP=' + os.environ.get('PYTHONPATH', '')); "
+                "gpuctl.run.log({'m': 1.0}); print('STATE=' + gpuctl.run.summary()['state'])",
+            ],
+            tmp_path,
+        ),
+        None,
+    )
+    assert "STATE=attached" in out, out
+
+    # explicit job PYTHONPATH is respected verbatim (no injection)
+    spec = JobSubmit(
+        name="t",
+        command=[sys.executable, "-c", "import os; print('PP=' + os.environ.get('PYTHONPATH', ''))"],
+        working_dir=str(tmp_path),
+        env={"PYTHONPATH": "/custom"},
+    )
+    job = Job(
+        id="job_test1",
+        name=spec.name,
+        command=spec.command,
+        env=spec.env,
+        working_dir=spec.working_dir,
+        created_at=0,
+    )
+    out = await run(
+        DispatchJob(job=job, run_id="run_test1", attempt=1, allocated_gpu_indexes=[], token_sdk="t"), None
+    )
+    assert "PP=/custom" in out, out
+
+
+async def test_runner_does_not_leak_agent_env(tmp_path, monkeypatch):
+    """P9: the agent's own GPUCTL_* config (GPUCTL_AGENT_CONFIG carries the
+    agent's ws token) must not leak into job processes; the controlled
+    GPUCTL_RUN_ID/JOB_ID vars are still injected."""
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    monkeypatch.setenv("GPUCTL_AGENT_CONFIG", "/secrets/agent.yaml")
+    monkeypatch.setenv("GPUCTL_TOKEN", "agent-ws-secret")
+    mgr = RunnerManager(tmp_path, send, SeqRegistry())
+    payload = _dispatch(
+        [
+            sys.executable,
+            "-c",
+            "import os; print('AC=' + os.environ.get('GPUCTL_AGENT_CONFIG', '<none>')); "
+            "print('TOK=' + os.environ.get('GPUCTL_TOKEN', '<none>')); "
+            "print('RUN=' + os.environ.get('GPUCTL_RUN_ID', '<none>'))",
+        ],
+        tmp_path,
+    )
+    await mgr.start_job(payload, server_http="http://x", sdk_token="", cuda_version="", driver="")
+    for _ in range(100):
+        if "job_test1" not in mgr.running:
+            break
+        await asyncio.sleep(0.1)
+    log_msgs = [m for m in sent if m["type"] == "log_batch"]
+    out = "\n".join(ln for m in log_msgs for ln in m["lines"])
+    assert "AC=<none>" in out, out  # agent config must not leak
+    assert "TOK=<none>" in out, out  # agent ws token must not leak
+    assert "RUN=run_test1" in out, out  # controlled injection still present
