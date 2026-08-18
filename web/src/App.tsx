@@ -8,6 +8,7 @@ import { RunDetail } from "./pages/RunDetail";
 import { Runs } from "./pages/Runs";
 import { Compare } from "./pages/Compare";
 import { Nodes } from "./pages/Nodes";
+import { Events } from "./pages/Events";
 import { Experiments } from "./pages/Experiments";
 import { ExperimentDetail } from "./pages/ExperimentDetail";
 
@@ -53,6 +54,7 @@ const NAV = [
   { to: "/experiments", label: "Experiments", icon: "⚗" },
   { to: "/jobs", label: "Jobs", icon: "☰" },
   { to: "/nodes", label: "Nodes", icon: "▣" },
+  { to: "/events", label: "Events", icon: "⚠" },
 ];
 
 function Sidebar() {
@@ -122,6 +124,7 @@ export default function App() {
           <Route path="/experiments" element={<Experiments />} />
           <Route path="/experiments/:id" element={<ExperimentDetail />} />
           <Route path="/nodes" element={<Nodes />} />
+          <Route path="/events" element={<Events />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Shell>

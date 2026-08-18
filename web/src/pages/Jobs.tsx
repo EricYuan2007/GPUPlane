@@ -1,10 +1,15 @@
-import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useMemo, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, fmtTs, shortId, type Job } from "../api";
+import { Empty, ErrorBanner, Loading, usePollResult } from "../components/common";
+import { DataTable, type Column } from "../components/DataTable";
+import { FilterBar } from "../components/FilterBar";
+import { PageHeader } from "../components/PageHeader";
 import { StatusBadge } from "../components/StatusBadge";
-import { Empty, usePoll } from "../components/common";
+import { Button, Card, INPUT } from "../components/ui";
 
-const STATUS_TABS = ["", "QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "LOST"];
+const STATUS_OPTIONS = ["QUEUED", "DISPATCHING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "LOST"]
+  .map((s) => ({ value: s, label: s.toLowerCase() }));
 
 function SubmitForm({ onDone }: { onDone: () => void }) {
   const [name, setName] = useState("");
@@ -59,15 +64,15 @@ function SubmitForm({ onDone }: { onDone: () => void }) {
     }
   };
 
-  const input = "w-full rounded border border-[--color-border] bg-black/30 px-2 py-1.5 text-[13px] outline-none focus:border-[--color-accent]";
+  const input = INPUT + " w-full";
   return (
-    <div className="mb-4 grid grid-cols-2 gap-3 rounded border border-[--color-border] bg-[--color-panel] p-4 md:grid-cols-4">
+    <Card className="mb-4 grid grid-cols-2 gap-3 p-4 md:grid-cols-4">
       <label className="text-xs text-[--color-dim]">name
         <input className={input} value={name} onChange={(e) => setName(e.target.value)} placeholder="my-run" /></label>
       <label className="col-span-2 text-xs text-[--color-dim]">command
         <input className={`${input} mono`} value={command} onChange={(e) => setCommand(e.target.value)} placeholder="python train.py --epochs 10" /></label>
       <label className="text-xs text-[--color-dim]">working dir
-        <input className={`${input} mono`} value={dir} onChange={(e) => setDir(e.target.value)} placeholder="/path/to/project" /></label>
+        <input className={`${input} mono`} value={dir} onChange={(e) => setDir(e.target.value)} placeholder="/path/to/project (on the agent host)" /></label>
       <label className="text-xs text-[--color-dim]">gpus
         <input type="number" min={0} className={input} value={gpu} disabled={cpuOnly}
           onChange={(e) => setGpu(parseInt(e.target.value) || 0)} /></label>
@@ -86,98 +91,93 @@ function SubmitForm({ onDone }: { onDone: () => void }) {
       <label className="col-span-2 text-xs text-[--color-dim]">env (KEY=VAL per line)
         <textarea className={`${input} mono`} rows={2} value={envText} onChange={(e) => setEnvText(e.target.value)} /></label>
       <div className="col-span-2 flex items-end justify-between gap-3 md:col-span-4">
-        <span className="text-xs text-red-400">{error}</span>
-        <button disabled={busy} onClick={submit}
-          className="rounded bg-[--color-accent] px-4 py-1.5 text-sm font-semibold text-black hover:opacity-90 disabled:opacity-50">
-          {busy ? "submitting…" : "Submit job"}
-        </button>
+        <span className="text-xs text-[--color-danger]">{error}</span>
+        <Button variant="primary" disabled={busy} onClick={submit}>
+          {busy ? "submitting…" : "submit job"}
+        </Button>
       </div>
-    </div>
+    </Card>
   );
 }
 
 export function Jobs() {
-  const [status, setStatus] = useState("");
+  const nav = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const q = params.get("q") ?? "";
+  const status = params.get("status") ?? "";
+  const setParam = (k: string, v: string) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set(k, v); else next.delete(k);
+    setParams(next, { replace: true });
+  };
   const [showSubmit, setShowSubmit] = useState(false);
   const [epoch, setEpoch] = useState(0);
-  const nav = useNavigate();
-  const jobs = usePoll(
-    () => api.get<Job[]>(`/jobs?limit=200${status ? `&status=${status}` : ""}`),
+
+  const jobsR = usePollResult(
+    () => api.get<Job[]>(`/jobs?limit=500${status ? `&status=${status}` : ""}`),
     4000, [status, epoch]);
+
+  const rows = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const js = jobsR.data ?? [];
+    if (!needle) return js;
+    return js.filter((j) => j.name.toLowerCase().includes(needle)
+      || j.id.toLowerCase().includes(needle)
+      || j.command.join(" ").toLowerCase().includes(needle));
+  }, [jobsR.data, q]);
 
   const act = async (id: string, action: "cancel" | "retry") => {
     await api.post(`/jobs/${id}/${action}`).catch(() => {});
     setEpoch((e) => e + 1);
   };
 
+  const columns: Column<Job>[] = [
+    { key: "id", header: "id", className: "mono text-xs",
+      cell: (j) => <span className="text-[--color-accent]">{shortId(j.id)}</span> },
+    { key: "name", header: "name", cell: (j) => <span className="font-medium">{j.name}</span> },
+    { key: "status", header: "status", cell: (j) => <StatusBadge status={j.status} pulse /> },
+    { key: "priority", header: "pri", className: "text-xs text-[--color-dim]",
+      sort: (a, b) => a.priority - b.priority, cell: (j) => j.priority },
+    { key: "attempt", header: "att", className: "text-xs text-[--color-dim]",
+      cell: (j) => `${j.attempt}/${j.max_attempts}` },
+    { key: "command", header: "command", className: "mono max-w-[280px] truncate text-xs text-[--color-dim]",
+      cell: (j) => j.command.join(" ") },
+    { key: "created", header: "created", className: "text-xs text-[--color-dim]",
+      sort: (a, b) => a.created_at - b.created_at, cell: (j) => fmtTs(j.created_at) },
+    { key: "duration", header: "duration", className: "text-xs text-[--color-dim]",
+      cell: (j) => j.started_at
+        ? `${Math.round(((j.finished_at ?? Date.now()) - j.started_at) / 1000)}s` : "-" },
+    { key: "actions", header: "", cell: (j) => (
+      <span className="flex gap-1" onClick={(e) => e.stopPropagation()}>
+        {(j.status === "RUNNING" || j.status === "QUEUED") && (
+          <Button variant="warn" onClick={() => act(j.id, "cancel")}>cancel</Button>
+        )}
+        {(j.status === "FAILED" || j.status === "CANCELLED" || j.status === "LOST") && (
+          <Button variant="primary" onClick={() => act(j.id, "retry")}>retry</Button>
+        )}
+      </span>
+    ) },
+  ];
+
   return (
     <div>
-      <div className="mb-3 flex items-center gap-2">
-        {STATUS_TABS.map((s) => (
-          <button key={s || "all"} onClick={() => setStatus(s)}
-            className={`rounded border px-2.5 py-1 text-xs ${status === s
-              ? "border-[--color-accent] text-[--color-accent]"
-              : "border-[--color-border] text-[--color-dim] hover:text-[--color-fg]"}`}>
-            {s || "ALL"}
-          </button>
-        ))}
-        <div className="flex-1" />
-        <button onClick={() => setShowSubmit(!showSubmit)}
-          className="rounded bg-[--color-accent] px-3 py-1.5 text-xs font-semibold text-black">
+      <PageHeader title="Jobs" subtitle="scheduling queue"
+        actions={<Button variant="primary" onClick={() => setShowSubmit(!showSubmit)}>
           {showSubmit ? "close" : "+ submit job"}
-        </button>
-      </div>
-
+        </Button>} />
       {showSubmit && <SubmitForm onDone={() => { setShowSubmit(false); setEpoch((e) => e + 1); }} />}
-
-      <div className="overflow-x-auto rounded border border-[--color-border] bg-[--color-panel]">
-        <table className="w-full text-left text-[13px]">
-          <thead className="text-[11px] uppercase text-[--color-dim]">
-            <tr className="border-b border-[--color-border]">
-              <th className="px-2 py-2">id</th><th className="px-2 py-2">name</th>
-              <th className="px-2 py-2">status</th><th className="px-2 py-2">pri</th>
-              <th className="px-2 py-2">att</th><th className="px-2 py-2">command</th>
-              <th className="px-2 py-2">created</th><th className="px-2 py-2">duration</th>
-              <th className="px-2 py-2"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {jobs?.map((j) => (
-              <tr key={j.id} className="cursor-pointer border-t border-[--color-border] hover:bg-[--color-panel2]"
-                onClick={() => nav(`/jobs/${j.id}`)}>
-                <td className="mono px-2 py-1.5 text-[12px] text-[--color-accent]">{shortId(j.id)}</td>
-                <td className="px-2 py-1.5">{j.name}</td>
-                <td className="px-2 py-1.5"><StatusBadge status={j.status} pulse /></td>
-                <td className="px-2 py-1.5 text-[--color-dim]">{j.priority}</td>
-                <td className="px-2 py-1.5 text-[--color-dim]">{j.attempt}/{j.max_attempts}</td>
-                <td className="mono max-w-[280px] truncate px-2 py-1.5 text-[11px] text-[--color-dim]">{j.command.join(" ")}</td>
-                <td className="px-2 py-1.5 text-[12px] text-[--color-dim]">{fmtTs(j.created_at)}</td>
-                <td className="px-2 py-1.5 text-[12px] text-[--color-dim]">
-                  {j.started_at ? `${Math.round(((j.finished_at ?? Date.now()) - j.started_at) / 1000)}s` : "-"}
-                </td>
-                <td className="px-2 py-1.5" onClick={(e) => e.stopPropagation()}>
-                  <div className="flex gap-1">
-                    {(j.status === "RUNNING" || j.status === "QUEUED") && (
-                      <button onClick={() => act(j.id, "cancel")}
-                        className="rounded border border-amber-500/40 px-2 py-0.5 text-[11px] text-amber-300 hover:bg-amber-500/10">
-                        cancel</button>
-                    )}
-                    {(j.status === "FAILED" || j.status === "CANCELLED" || j.status === "LOST") && (
-                      <button onClick={() => act(j.id, "retry")}
-                        className="rounded border border-[--color-accent] px-2 py-0.5 text-[11px] text-[--color-accent] hover:bg-[--color-panel2]">
-                        retry</button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {jobs?.length === 0 && <Empty>no jobs</Empty>}
-      </div>
-      <div className="mt-2 text-[11px] text-[--color-dim]">
-        tip: <span className="mono">gpuctl job submit -- python train.py</span> works too — <Link to="/" className="text-[--color-accent]">dashboard</Link>
-      </div>
+      <ErrorBanner error={jobsR.error} />
+      <FilterBar
+        search={q} onSearch={(v) => setParam("q", v)} searchPlaceholder="search name / id / command…"
+        filters={[{ key: "status", label: "status", value: status, options: STATUS_OPTIONS,
+          onChange: (v) => setParam("status", v) }]}
+        count={rows.length} />
+      {jobsR.loading && !jobsR.data
+        ? <Loading />
+        : <DataTable rows={rows} columns={columns} keyFn={(j) => j.id}
+            onRowClick={(j) => nav(`/jobs/${j.id}`)}
+            sortDefault={{ key: "created", dir: "desc" }}
+            empty={<Empty>no jobs</Empty>} />}
     </div>
   );
 }
