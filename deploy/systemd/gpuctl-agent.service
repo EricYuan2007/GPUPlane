@@ -1,0 +1,14 @@
+[Unit]
+Description=GPUPlane node agent
+After=network-online.target gpuctl-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/GPUPlane/.venv/bin/gpuctl-agent
+Restart=always
+RestartSec=3
+# config: ~/.gpuctl/agent.yaml (server_url + token); jobs under ~/.gpuctl/jobs
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=GPUPlane control server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# adjust to your install: `uv sync` in the repo, then point at the venv
+ExecStart=%h/GPUPlane/.venv/bin/gpuctl-server
+Restart=always
+RestartSec=3
+# state lives in ~/.gpuctl (override with GPUCTL_SERVER_CONFIG=/path/server.yaml)
+
+[Install]
+WantedBy=default.target
