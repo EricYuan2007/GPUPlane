@@ -488,6 +488,76 @@ def test_metric_definition_hierarchical_name(client):
     assert any(d["name"] == "train/loss" and d["is_primary"] for d in defs)
 
 
+def test_evaluation_inherits_training_job_context(client):
+    """The EVALUATE job inherits the training job's working_dir/resources —
+    the eval script lives next to the training script (found in live acceptance:
+    eval jobs spawned with an empty working_dir and exit-2'd instantly)."""
+    import asyncio
+
+    job = client.post("/api/v1/jobs", headers=WRITE, json={
+        "name": "train", "command": ["python", "train.py"],
+        "working_dir": "/tmp/train-dir",
+        "resources": {"gpu": 1, "cpu_only": False}}).json()
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": "r"}).json()["id"]
+
+    async def link():
+        db = client.app.state.ctx.db
+        await db.execute("UPDATE runs SET job_id=? WHERE id=?", (job["id"], rid))
+    asyncio.run(link())
+
+    ck = client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                     json={"path": "/tmp/ck-1", "step": 1}).json()
+    ev = client.post(f"/api/v1/checkpoints/{ck['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"]}).json()
+    ejob = client.get(f"/api/v1/jobs/{ev['job_id']}", headers=WRITE).json()
+    assert ejob["working_dir"] == "/tmp/train-dir"
+    assert ejob["resources"]["gpu"] == 1 and not ejob["resources"]["cpu_only"]
+
+    # explicit working_dir still wins over inheritance
+    ev2 = client.post(f"/api/v1/checkpoints/{ck['id']}/evaluations", headers=WRITE,
+                      json={"command": ["python", "eval.py"], "working_dir": "/elsewhere"}).json()
+    ejob2 = client.get(f"/api/v1/jobs/{ev2['job_id']}", headers=WRITE).json()
+    assert ejob2["working_dir"] == "/elsewhere"
+
+
+def test_failed_eval_job_marks_evaluation_failed(client):
+    """A FAILED EVALUATE job must not leave the evaluation QUEUED forever
+    (found in live acceptance: eval stuck QUEUED after the job exit-2'd)."""
+    import asyncio
+
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.gateway import _fail_evaluation
+    from gpuctl_server.pubsub import PubSub
+
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": "r"}).json()["id"]
+    ck = client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                     json={"path": "/tmp/ck-1", "step": 1}).json()
+    ev = client.post(f"/api/v1/checkpoints/{ck['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"]}).json()
+    assert ev["status"] == "QUEUED"
+
+    async def fail():
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        from gpuctl_common.enums import JobStatus
+        await _fail_evaluation(ctx, ev["job_id"], JobStatus.FAILED)
+    asyncio.run(fail())
+
+    got = client.get(f"/api/v1/evaluations/{ev['id']}", headers=WRITE).json()
+    assert got["status"] == "FAILED" and got["metrics"] == {}
+
+    # a terminal evaluation is not re-marked by a late/duplicate status frame
+    async def fail_again():
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        from gpuctl_common.enums import JobStatus
+        await _fail_evaluation(ctx, ev["job_id"], JobStatus.CANCELLED)
+    asyncio.run(fail_again())
+    assert client.get(f"/api/v1/evaluations/{ev['id']}", headers=WRITE).json()["status"] == "FAILED"
+
+
 def test_finalize_job_retry_classification(tmp_path):
     import asyncio
 

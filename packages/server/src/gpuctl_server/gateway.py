@@ -254,6 +254,23 @@ async def _on_job_status(ctx: AppCtx, node_id: str, m: JobStatusMsg) -> None:
     # EVALUATE jobs:挂回评估结果到 evaluations 表 + checkpoint metadata
     if final == JobStatus.SUCCEEDED and m.eval_result is not None:
         await _attach_eval_result(ctx, m.job_id, m.eval_result)
+    elif final in (JobStatus.FAILED, JobStatus.CANCELLED):
+        await _fail_evaluation(ctx, m.job_id, final)
+
+
+async def _fail_evaluation(ctx: AppCtx, job_id: str, final: JobStatus) -> None:
+    """A failed/cancelled EVALUATE job must not leave its evaluation QUEUED forever."""
+    ev = await store.get_evaluation_by_job(ctx.db, job_id)
+    if ev is None or ev.status not in ("QUEUED", "RUNNING"):
+        return
+    await store.update_evaluation_result(ctx.db, ev.id, status=final.value, metrics={},
+                                         runtime_s=None)
+    ckpt = await store.get_checkpoint(ctx.db, ev.checkpoint_id)
+    await detector.emit(ctx.db, ctx.bus, Event(
+        type=EventType.EVALUATION_FINISHED, severity=EventSeverity.WARNING, job_id=job_id,
+        run_id=ckpt.run_id if ckpt else None,
+        message=f"Evaluation {final.value} for checkpoint step {ckpt.step if ckpt else '?'}",
+        context={"evaluation_id": ev.id, "checkpoint_id": ev.checkpoint_id}))
 
 
 async def _attach_eval_result(ctx: AppCtx, job_id: str, result: dict) -> None:

@@ -166,19 +166,20 @@ async def create_evaluation(ckpt_id: str, body: EvaluationCreateRequest,
     if ckpt is None:
         raise NotFoundError(f"checkpoint {ckpt_id} not found")
     train_run = await store.get_run(ctx.db, ckpt.run_id)
-    # default to the training job's resources (eval usually wants the same GPU shape)
-    resources = body.resources
-    if resources is None and train_run and train_run.job_id:
+    # default to the training job's context: eval usually wants the same GPU
+    # shape and the same working tree (the eval script lives next to train.py)
+    tj = None
+    if train_run and train_run.job_id:
         tj = await store.get_job(ctx.db, train_run.job_id)
-        if tj:
-            resources = tj.resources
-    resources = resources or JobResources(gpu=0, cpu_only=True)
+    resources = body.resources or (tj.resources if tj else None) \
+        or JobResources(gpu=0, cpu_only=True)
+    working_dir = body.working_dir or (tj.working_dir if tj else "")
 
     eval_id = new_id("eval")
     spec = JobSubmit(
         name=f"eval-{ckpt.step if ckpt.step is not None else ckpt.id[:12]}",
         command=body.command,
-        working_dir=body.working_dir,
+        working_dir=working_dir,
         env={**body.env,
              "GPUCTL_EVAL_CHECKPOINT": ckpt.path,
              "GPUCTL_EVAL_ID": eval_id},
