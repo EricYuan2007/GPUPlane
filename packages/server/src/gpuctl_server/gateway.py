@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import time
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -250,6 +251,30 @@ async def _on_job_status(ctx: AppCtx, node_id: str, m: JobStatusMsg) -> None:
     await finalize_job(
         ctx, m.job_id, final, exit_code=m.exit_code, failure_reason=m.failure_reason, run_id=run_id
     )
+    # EVALUATE jobs:挂回评估结果到 evaluations 表 + checkpoint metadata
+    if final == JobStatus.SUCCEEDED and m.eval_result is not None:
+        await _attach_eval_result(ctx, m.job_id, m.eval_result)
+
+
+async def _attach_eval_result(ctx: AppCtx, job_id: str, result: dict) -> None:
+    db = ctx.db
+    ev = await store.get_evaluation_by_job(db, job_id)
+    if ev is None:
+        return
+    metrics = result.get("metrics", {}) if isinstance(result, dict) else {}
+    metrics = {k: float(v) for k, v in metrics.items()
+               if isinstance(v, (int, float)) and math.isfinite(v)}
+    await store.update_evaluation_result(
+        db, ev.id, status="SUCCEEDED", metrics=metrics, runtime_s=result.get("runtime_s"))
+    await store.attach_checkpoint_metadata(db, ev.checkpoint_id,
+                                           {"evaluation": {"id": ev.id, "metrics": metrics,
+                                                           "suite": ev.suite, "dataset": ev.dataset}})
+    ckpt = await store.get_checkpoint(db, ev.checkpoint_id)
+    await detector.emit(db, ctx.bus, Event(
+        type=EventType.EVALUATION_FINISHED, severity=EventSeverity.INFO, job_id=job_id,
+        run_id=ckpt.run_id if ckpt else None,
+        message=f"Evaluation finished for checkpoint step {ckpt.step if ckpt else '?'}",
+        context={"evaluation_id": ev.id, "checkpoint_id": ev.checkpoint_id, "metrics": metrics}))
 
 
 async def finalize_job(

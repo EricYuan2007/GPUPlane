@@ -19,6 +19,7 @@ from gpuctl_common.ids import new_id
 from gpuctl_common.models import (
     Checkpoint,
     EnvSnapshot,
+    Evaluation,
     Event,
     Experiment,
     GpuInfo,
@@ -646,6 +647,96 @@ async def get_checkpoint(db: Database, ckpt_id: str) -> Checkpoint | None:
         metadata=loads(row["metadata"], {}),
         created_at=row["created_at"],
     )
+
+
+async def list_checkpoints_many(db: Database, run_ids: list[str]) -> list[Checkpoint]:
+    if not run_ids:
+        return []
+    marks = ",".join("?" * len(run_ids))
+    rows = await db.fetchall(
+        f"SELECT * FROM checkpoints WHERE run_id IN ({marks}) ORDER BY created_at",
+        tuple(run_ids))
+    return [Checkpoint(
+        id=r["id"], run_id=r["run_id"], step=r["step"], epoch=r["epoch"], path=r["path"],
+        size_bytes=r["size_bytes"], fingerprint=r["fingerprint"], parent_id=r["parent_id"],
+        metadata=loads(r["metadata"], {}), created_at=r["created_at"]) for r in rows]
+
+
+async def attach_checkpoint_metadata(db: Database, ckpt_id: str, patch: dict[str, Any]) -> None:
+    """Merge keys into a checkpoint's metadata JSON (evaluation result挂回等)."""
+    row = await db.fetchone("SELECT metadata FROM checkpoints WHERE id=?", (ckpt_id,))
+    if not row:
+        return
+    meta = loads(row["metadata"], {})
+    meta.update(patch)
+    await db.execute("UPDATE checkpoints SET metadata=? WHERE id=?", (dumps(meta), ckpt_id))
+
+
+# ------------------------------------------------------------------ evaluations
+
+
+async def insert_evaluation(db: Database, ev: Evaluation) -> Evaluation:
+    await db.execute(
+        "INSERT INTO evaluations (id,checkpoint_id,job_id,run_id,suite,dataset,dataset_version,"
+        " metrics,status,runtime_s,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (ev.id, ev.checkpoint_id, ev.job_id, ev.run_id, ev.suite, ev.dataset,
+         ev.dataset_version, dumps(ev.metrics), ev.status, ev.runtime_s, ev.created_at or now_ms()))
+    return ev
+
+
+async def update_evaluation_result(db: Database, eval_id: str, *, status: str,
+                                   metrics: dict[str, float], runtime_s: float | None) -> None:
+    await db.execute(
+        "UPDATE evaluations SET status=?, metrics=?, runtime_s=? WHERE id=?",
+        (status, dumps(metrics), runtime_s, eval_id))
+
+
+async def get_evaluation(db: Database, eval_id: str) -> Evaluation | None:
+    row = await db.fetchone("SELECT * FROM evaluations WHERE id=?", (eval_id,))
+    return _eval_from_row(row) if row else None
+
+
+async def get_evaluation_by_job(db: Database, job_id: str) -> Evaluation | None:
+    row = await db.fetchone("SELECT * FROM evaluations WHERE job_id=? ORDER BY created_at DESC",
+                            (job_id,))
+    return _eval_from_row(row) if row else None
+
+
+async def list_evaluations(db: Database, checkpoint_id: str | None = None,
+                           run_id: str | None = None) -> list[Evaluation]:
+    conds: list[str] = []
+    params: list[Any] = []
+    if checkpoint_id:
+        conds.append("checkpoint_id=?")
+        params.append(checkpoint_id)
+    if run_id:
+        conds.append("run_id=?")
+        params.append(run_id)
+    sql = "SELECT * FROM evaluations"
+    if conds:
+        sql += " WHERE " + " AND ".join(conds)
+    sql += " ORDER BY created_at DESC"
+    rows = await db.fetchall(sql, tuple(params))
+    return [_eval_from_row(r) for r in rows]
+
+
+def _eval_from_row(row: Any) -> Evaluation:
+    return Evaluation(
+        id=row["id"], checkpoint_id=row["checkpoint_id"], job_id=row["job_id"],
+        run_id=row["run_id"], suite=row["suite"] or "", dataset=row["dataset"] or "",
+        dataset_version=row["dataset_version"] or "", metrics=loads(row["metrics"], {}),
+        status=row["status"], runtime_s=row["runtime_s"], created_at=row["created_at"])
+
+
+async def primary_metric_def(db: Database) -> MetricDefinition | None:
+    row = await db.fetchone(
+        "SELECT * FROM metric_definitions WHERE is_primary=1 ORDER BY name LIMIT 1")
+    if not row:
+        return None
+    return MetricDefinition(
+        name=row["name"], display_name=row["display_name"], direction=row["direction"],
+        scope=row["scope"], is_primary=bool(row["is_primary"]), unit=row["unit"],
+        created_at=row["created_at"])
 
 
 # ------------------------------------------------------------------ logs

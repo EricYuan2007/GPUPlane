@@ -76,6 +76,7 @@ class JobStatusMsg(WsBase):
     exit_code: int | None = None
     failure_reason: str = ""
     env_snapshot: dict[str, Any] | None = None   # sent once on RUNNING
+    eval_result: dict[str, Any] | None = None    # EVALUATE job result JSON (on success)
 
 
 class CheckpointSeenMsg(WsBase):

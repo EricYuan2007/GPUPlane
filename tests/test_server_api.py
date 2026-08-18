@@ -410,10 +410,67 @@ def test_backup_filename_unique_per_call(client):
     assert Path(r2["backup"]).is_file()
 
 
+def test_evaluation_job_and_checkpoint_recommendation(client):
+    """v0.2: POST /checkpoints/{id}/evaluations queues an EVALUATE job; the reported
+    result attaches to the evaluations table + checkpoint metadata; :recommend picks
+    the best checkpoint by the primary metric."""
+    import asyncio
+
+    from gpuctl_common.models import ServerConfig, TokenEntry
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.gateway import _attach_eval_result
+    from gpuctl_server.pubsub import PubSub
+
+    # a run + checkpoint to evaluate
+    rid = client.post("/api/v1/runs", headers=SDK,
+                      json={"name": "tr", "project": "p"}).json()["id"]
+    ck = client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                     json={"path": "/tmp/ck-10", "step": 10}).json()
+    ck2 = client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                      json={"path": "/tmp/ck-20", "step": 20}).json()
+    # primary metric for recommendation
+    client.put("/api/v1/metric-definitions/acc", headers=WRITE,
+               json={"name": "acc", "direction": "maximize", "is_primary": True})
+
+    # queue two evaluations
+    e1 = client.post(f"/api/v1/checkpoints/{ck['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+    e2 = client.post(f"/api/v1/checkpoints/{ck2['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+    assert e1["status"] == "QUEUED" and e1["checkpoint_id"] == ck["id"]
+    assert e1["job_id"], "eval must create a job"
+    job = client.get(f"/api/v1/jobs/{e1['job_id']}", headers=WRITE).json()
+    assert job["type"] == "EVALUATE"
+    assert job["env"]["GPUCTL_EVAL_CHECKPOINT"] == "/tmp/ck-10"
+
+    # unknown checkpoint -> 404
+    assert client.post("/api/v1/checkpoints/ckpt_nope/evaluations", headers=WRITE,
+                       json={"command": ["x"]}).status_code == 404
+
+    # simulate the agent reporting results back through the gateway
+    async def attach(eval_id, metrics):
+        ev = client.get(f"/api/v1/evaluations/{eval_id}", headers=WRITE).json()
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        await _attach_eval_result(ctx, ev["job_id"], {"metrics": metrics, "runtime_s": 1.0})
+
+    asyncio.run(attach(e1["id"], {"acc": 0.80}))
+    asyncio.run(attach(e2["id"], {"acc": 0.91}))
+
+    # results挂回 evaluations + checkpoint metadata
+    got1 = client.get(f"/api/v1/evaluations/{e1['id']}", headers=WRITE).json()
+    assert got1["status"] == "SUCCEEDED" and got1["metrics"]["acc"] == 0.80
+    ck_after = client.get(f"/api/v1/checkpoints/{ck2['id']}", headers=WRITE).json()
+    assert ck_after["metadata"]["evaluation"]["metrics"]["acc"] == 0.91
+
+    # recommendation prefers the higher-acc checkpoint (maximize)
+    rec = client.get(f"/api/v1/checkpoints:recommend?run_id={rid}", headers=WRITE).json()
+    assert rec["checkpoint_id"] == ck2["id"] and rec["value"] == 0.91
+    assert rec["metric"] == "acc" and rec["direction"] == "maximize"
+
+
 def test_finalize_job_retry_classification(tmp_path):
-    """v0.2: finalize_job requeues only plausibly-transient failures. OOM /
-    EXIT_CODE / DISPATCH_FAILED are deterministic and fail permanently;
-    SIGNAL (OOM-killer / preemption) is transient and retried up to max_attempts."""
     import asyncio
 
     from gpuctl_common.enums import JobStatus, RunSource

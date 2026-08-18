@@ -97,6 +97,12 @@ class RunnerManager:
                 log.warning("gpuctl sdk not importable in agent env; no PYTHONPATH injection")
         if payload.allocated_gpu_indexes:
             env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in payload.allocated_gpu_indexes)
+        # EVALUATE jobs: default result path inside the job dir (a stable, writable
+        # location the eval command can rely on); an explicit override wins. Write
+        # back to job.env so _read_eval_result can find the resolved path at finish.
+        if job.type.value == "EVALUATE" and "GPUCTL_EVAL_OUTPUT" not in env:
+            env["GPUCTL_EVAL_OUTPUT"] = str(job_dir / "eval_result.json")
+            job.env["GPUCTL_EVAL_OUTPUT"] = env["GPUCTL_EVAL_OUTPUT"]
 
         cwd = job.working_dir or None
         if cwd:
@@ -259,14 +265,33 @@ class RunnerManager:
             runtime.write_text(json.dumps(meta, indent=2))
         except OSError:
             pass
+        # EVALUATE jobs: read the result JSON the eval command wrote (best-effort)
+        eval_result = None
+        if status == "SUCCEEDED" and rj.payload.job.type.value == "EVALUATE":
+            eval_result = self._read_eval_result(rj)
         await self._report(
-            rj.payload.job.id, rj.payload.attempt, status, exit_code=exit_code, failure_reason=reason
-        )
+            rj.payload.job.id, rj.payload.attempt, status, exit_code=exit_code,
+            failure_reason=reason, eval_result=eval_result)
         if self.on_terminal:
             try:
                 self.on_terminal(rj.payload.job.id, rj.payload.run_id)
             except Exception as e:
                 log.warning("on_terminal hook failed: %s", e)
+
+    @staticmethod
+    def _read_eval_result(rj) -> dict | None:
+        """Read the JSON the eval command wrote to GPUCTL_EVAL_OUTPUT. Returns
+        {"metrics": {...}, ...} or None (never raises — a malformed result must not
+        mask the job's own success)."""
+        out = rj.payload.job.env.get("GPUCTL_EVAL_OUTPUT")
+        if not out:
+            return None
+        try:
+            data = json.loads(Path(out).read_text())
+            return data if isinstance(data, dict) else {"metrics": data}
+        except (OSError, ValueError) as e:
+            log.warning("eval result unreadable at %s: %s", out, e)
+            return None
 
     async def cancel(self, job_id: str) -> None:
         rj = self.running.get(job_id)
@@ -297,6 +322,7 @@ class RunnerManager:
         exit_code: int | None = None,
         failure_reason: str = "",
         env_snapshot: dict | None = None,
+        eval_result: dict | None = None,
     ) -> None:
         await self.send(
             {
@@ -307,6 +333,7 @@ class RunnerManager:
                 "exit_code": exit_code,
                 "failure_reason": failure_reason,
                 "env_snapshot": env_snapshot,
+                "eval_result": eval_result,
             }
         )
 

@@ -351,6 +351,34 @@ class ExperimentUpdateRequest(BaseModel):
     description: str | None = None
 
 
+class EvaluationCreateRequest(BaseModel):
+    """POST /checkpoints/{id}/evaluations — queue an eval job for a checkpoint.
+
+    The eval command reads GPUCTL_EVAL_CHECKPOINT (path) and must write a JSON
+    result to GPUCTL_EVAL_OUTPUT ({"metrics": {...}, "suite"/"dataset" optional}).
+    """
+    command: list[str] = Field(min_length=1)
+    suite: str = ""
+    dataset: str = ""
+    dataset_version: str = ""
+    working_dir: str = ""
+    env: dict[str, str] = Field(default_factory=dict)
+    resources: JobResources | None = None    # default: reuse the training job's shape
+    priority: int = Field(0, ge=-1000, le=1000)
+    node_selector: NodeSelector | None = None
+    max_attempts: int = Field(1, ge=1, le=10)
+
+
+class CheckpointRecommendation(BaseModel):
+    """Best checkpoint across one or more runs by the primary metric."""
+    metric: str
+    direction: MetricDirection
+    checkpoint_id: str
+    run_id: str
+    step: int | None = None
+    value: float
+
+
 # ---------------------------------------------------------------- config file shapes
 
 
