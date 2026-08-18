@@ -25,7 +25,7 @@ function Login() {
         }}
         className="w-[380px] rounded-lg border border-[--color-border] bg-[--color-panel] p-6"
       >
-        <div className="mb-1 text-lg font-semibold">GPUPlane</div>
+        <div className="mb-1 text-lg font-semibold">GPU<span className="text-[--color-accent]">Plane</span></div>
         <div className="mb-4 text-xs text-[--color-dim]">
           enter an API token (see ~/.gpuctl/server.yaml on the server host)
         </div>
@@ -46,35 +46,47 @@ function Login() {
 }
 
 const NAV = [
-  { to: "/", label: "Dashboard", end: true },
-  { to: "/jobs", label: "Jobs" },
-  { to: "/experiments", label: "Experiments" },
-  { to: "/nodes", label: "Nodes" },
+  { to: "/", label: "Dashboard", icon: "◆", end: true },
+  { to: "/experiments", label: "Experiments", icon: "⚗" },
+  { to: "/jobs", label: "Jobs", icon: "☰" },
+  { to: "/nodes", label: "Nodes", icon: "▣" },
 ];
+
+function Sidebar() {
+  return (
+    <aside className="fixed inset-y-0 left-0 flex w-56 flex-col border-r border-[--color-border] bg-[--color-panel]">
+      <div className="px-4 py-4 text-sm font-bold tracking-wide">
+        GPU<span className="text-[--color-accent]">Plane</span>
+      </div>
+      <nav className="flex flex-col gap-0.5 px-2">
+        {NAV.map((n) => (
+          <NavLink key={n.to} to={n.to} end={n.end as boolean | undefined}
+            className={({ isActive }) =>
+              `flex items-center gap-2.5 rounded-md px-3 py-1.5 text-sm ${isActive
+                ? "bg-[--color-panel2] text-[--color-fg] font-medium"
+                : "text-[--color-dim] hover:text-[--color-fg] hover:bg-[--color-panel2]/50"}`}>
+            <span className="w-4 text-center text-xs">{n.icon}</span>
+            {n.label}
+          </NavLink>
+        ))}
+      </nav>
+      <div className="mt-auto border-t border-[--color-border-subtle] p-3">
+        <div className="mono text-xs text-[--color-tertiary]">token …{getToken().slice(-6)}</div>
+        <button
+          onClick={() => { clearToken(); window.location.reload(); }}
+          className="mt-1.5 text-xs text-[--color-dim] hover:text-[--color-fg]">
+          logout
+        </button>
+      </div>
+    </aside>
+  );
+}
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex items-center gap-4 border-b border-[--color-border] bg-[--color-panel] px-4 py-2">
-        <span className="text-sm font-bold tracking-wide">GPU<span className="text-[--color-accent]">Plane</span></span>
-        <nav className="flex gap-1 text-sm">
-          {NAV.map((n) => (
-            <NavLink key={n.to} to={n.to} end={n.end as boolean | undefined}
-              className={({ isActive }) =>
-                `rounded px-2.5 py-1 ${isActive ? "bg-[--color-panel2] text-[--color-fg]" : "text-[--color-dim] hover:text-[--color-fg]"}`}>
-              {n.label}
-            </NavLink>
-          ))}
-        </nav>
-        <div className="flex-1" />
-        <span className="mono text-[11px] text-[--color-dim]">token …{getToken().slice(-6)}</span>
-        <button
-          onClick={() => { clearToken(); window.location.reload(); }}
-          className="rounded border border-[--color-border] px-2 py-1 text-xs text-[--color-dim] hover:text-[--color-fg]">
-          logout
-        </button>
-      </header>
-      <main className="flex-1 overflow-y-auto p-4">{children}</main>
+    <div className="h-full">
+      <Sidebar />
+      <main className="ml-56 h-full overflow-y-auto p-4">{children}</main>
     </div>
   );
 }

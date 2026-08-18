@@ -1,13 +1,35 @@
 @import "tailwindcss";
 
 @theme {
+  /* surfaces (panel/panel2 kept as aliases — existing pages migrate gradually) */
   --color-bg: #0a0e14;
   --color-panel: #11161f;
   --color-panel2: #161c27;
+  --color-surface-1: #11161f;
+  --color-surface-2: #161c27;
+  --color-surface-3: #1c2330;
   --color-border: #232b3a;
+  --color-border-subtle: #1a2230;
+
+  /* text */
   --color-fg: #d6dee9;
   --color-dim: #7d8a9e;
+  --color-tertiary: #5c677a;
+
+  /* semantic accents */
   --color-accent: #4cc38a;
+  --color-success: #4cc38a;
+  --color-warning: #e5c07b;
+  --color-danger: #e06c75;
+  --color-info: #5ea6ff;
+
+  /* compact density type scale */
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-lg: 15px;
+  --text-xl: 18px;
+  --text-2xl: 22px;
 }
 
 html, body, #root {
@@ -18,7 +40,7 @@ body {
   background: var(--color-bg);
   color: var(--color-fg);
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .mono {
@@ -28,6 +50,7 @@ body {
 /* uPlot dark defaults */
 .uplot .u-over, .uplot .u-under { color: var(--color-fg); }
 .uplot .u-axis { color: var(--color-dim); }
+.uplot .u-legend { font-size: 11px; }
 
 /* thin scrollbars for log panes */
 .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
