@@ -9,6 +9,7 @@ build/
 .pytest_cache/
 web/node_modules/
 web/dist/
+web/tsconfig.tsbuildinfo
 .DS_Store
 uv.lock.tmp
 
