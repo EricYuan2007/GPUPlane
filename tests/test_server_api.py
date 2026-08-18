@@ -477,6 +477,17 @@ def test_evaluation_job_and_checkpoint_recommendation(client):
     assert rec["metric"] == "acc" and rec["direction"] == "maximize"
 
 
+def test_metric_definition_hierarchical_name(client):
+    """Metrics are conventionally namespaced ("train/loss") — the PUT route
+    must accept slashes ({name:path}), percent-encoded or raw."""
+    r = client.put("/api/v1/metric-definitions/train%2Floss", headers=WRITE,
+                   json={"name": "train/loss", "direction": "minimize", "is_primary": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "train/loss"
+    defs = client.get("/api/v1/metric-definitions", headers=WRITE).json()
+    assert any(d["name"] == "train/loss" and d["is_primary"] for d in defs)
+
+
 def test_finalize_job_retry_classification(tmp_path):
     import asyncio
 

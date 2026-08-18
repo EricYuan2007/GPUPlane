@@ -179,7 +179,10 @@ async def list_metric_defs(ctx: AppCtx = Depends(get_ctx)) -> list[MetricDefinit
 
 
 @router.put(
-    "/metric-definitions/{name}", response_model=MetricDefinition, dependencies=[Depends(require("write"))]
+    # :path so hierarchical metric names ("train/loss") survive routing —
+    # a plain {name} never matches a slash, encoded or not
+    "/metric-definitions/{name:path}", response_model=MetricDefinition,
+    dependencies=[Depends(require("write"))],
 )
 async def put_metric_def(
     name: str, body: MetricDefinition, ctx: AppCtx = Depends(get_ctx)
