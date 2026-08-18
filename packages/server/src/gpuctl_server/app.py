@@ -21,7 +21,7 @@ from gpuctl_server.db import Database
 from gpuctl_server.gateway import agent_ws_endpoint
 from gpuctl_server.pubsub import PubSub
 from gpuctl_server.rollup import RollupWorker
-from gpuctl_server.routes import checkpoints, events, jobs, misc, nodes, runs
+from gpuctl_server.routes import checkpoints, events, jobs, misc, nodes, projects, runs
 from gpuctl_server.scheduler import Scheduler
 
 log = logging.getLogger("gpuctl.server")
@@ -84,6 +84,7 @@ def create_app(cfg: ServerConfig) -> FastAPI:
     app.include_router(nodes.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
     app.include_router(runs.router, prefix="/api/v1")
+    app.include_router(projects.router, prefix="/api/v1")
     app.include_router(events.router, prefix="/api/v1")
     app.include_router(checkpoints.router, prefix="/api/v1")
 

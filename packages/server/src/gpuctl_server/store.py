@@ -20,6 +20,7 @@ from gpuctl_common.models import (
     Checkpoint,
     EnvSnapshot,
     Event,
+    Experiment,
     GpuInfo,
     GpuSlot,
     HardwareInfo,
@@ -30,6 +31,7 @@ from gpuctl_common.models import (
     MetricPoint,
     Node,
     NodeSelector,
+    Project,
     Run,
     RunSummary,
 )
@@ -774,3 +776,134 @@ async def ensure_experiment(db: Database, project_id: str, name: str) -> str:
     row = await db.fetchone("SELECT id FROM experiments WHERE project_id=? AND name=?", (project_id, name))
     assert row is not None
     return row["id"]
+
+
+def _project_from_row(r: Any, run_count: int = 0) -> Project:
+    return Project(id=r["id"], name=r["name"], description=r["description"] or "",
+                   created_at=r["created_at"], run_count=run_count)
+
+
+def _experiment_from_row(r: Any, run_count: int = 0) -> Experiment:
+    return Experiment(id=r["id"], project_id=r["project_id"], name=r["name"],
+                      description=r["description"] or "", created_at=r["created_at"],
+                      run_count=run_count)
+
+
+async def create_project(db: Database, name: str, description: str = "") -> Project:
+    pid = new_id("prj")
+    await db.execute(
+        "INSERT INTO projects (id,name,description,created_at) VALUES (?,?,?,?)"
+        " ON CONFLICT(name) DO NOTHING",
+        (pid, name, description, now_ms()),
+    )
+    row = await db.fetchone("SELECT * FROM projects WHERE name=?", (name,))
+    assert row is not None
+    return _project_from_row(row)
+
+
+async def get_project(db: Database, project_id: str) -> Project | None:
+    row = await db.fetchone("SELECT * FROM projects WHERE id=?", (project_id,))
+    if not row:
+        return None
+    rc = await db.fetchone("SELECT COUNT(*) AS n FROM runs WHERE project_id=?", (project_id,))
+    return _project_from_row(row, rc["n"] if rc else 0)
+
+
+async def list_projects(db: Database) -> list[Project]:
+    rows = await db.fetchall(
+        "SELECT p.*, (SELECT COUNT(*) FROM runs r WHERE r.project_id=p.id) AS rc"
+        " FROM projects p ORDER BY p.created_at DESC")
+    return [_project_from_row(r, r["rc"]) for r in rows]
+
+
+async def update_project(db: Database, project_id: str, *, name: str | None = None,
+                         description: str | None = None) -> Project | None:
+    if name is None and description is None:
+        return await get_project(db, project_id)
+    sets: list[str] = []
+    params: list[Any] = []
+    if name is not None:
+        sets.append("name=?")
+        params.append(name)
+    if description is not None:
+        sets.append("description=?")
+        params.append(description)
+    params.append(project_id)
+    await db.execute(f"UPDATE projects SET {', '.join(sets)} WHERE id=?", tuple(params))
+    return await get_project(db, project_id)
+
+
+async def delete_project(db: Database, project_id: str) -> str:
+    """Delete only when empty of runs and experiments. Returns 'deleted' | the
+    blocking reason ('has-runs' | 'has-experiments' | 'not-found')."""
+    if await get_project(db, project_id) is None:
+        return "not-found"
+    rc = await db.fetchone("SELECT COUNT(*) AS n FROM runs WHERE project_id=?", (project_id,))
+    if rc and rc["n"]:
+        return "has-runs"
+    ec = await db.fetchone("SELECT COUNT(*) AS n FROM experiments WHERE project_id=?", (project_id,))
+    if ec and ec["n"]:
+        return "has-experiments"
+    await db.execute("DELETE FROM projects WHERE id=?", (project_id,))
+    return "deleted"
+
+
+async def create_experiment(db: Database, project_id: str, name: str,
+                            description: str = "") -> Experiment:
+    eid = new_id("exp")
+    await db.execute(
+        "INSERT INTO experiments (id,project_id,name,description,created_at) VALUES (?,?,?,?,?)"
+        " ON CONFLICT(project_id,name) DO NOTHING",
+        (eid, project_id, name, description, now_ms()),
+    )
+    row = await db.fetchone("SELECT * FROM experiments WHERE project_id=? AND name=?",
+                            (project_id, name))
+    assert row is not None
+    return _experiment_from_row(row)
+
+
+async def get_experiment(db: Database, experiment_id: str) -> Experiment | None:
+    row = await db.fetchone("SELECT * FROM experiments WHERE id=?", (experiment_id,))
+    if not row:
+        return None
+    rc = await db.fetchone("SELECT COUNT(*) AS n FROM runs WHERE experiment_id=?", (experiment_id,))
+    return _experiment_from_row(row, rc["n"] if rc else 0)
+
+
+async def list_experiments(db: Database, project_id: str | None = None) -> list[Experiment]:
+    sql = ("SELECT e.*, (SELECT COUNT(*) FROM runs r WHERE r.experiment_id=e.id) AS rc"
+           " FROM experiments e")
+    params: list[Any] = []
+    if project_id:
+        sql += " WHERE e.project_id=?"
+        params.append(project_id)
+    sql += " ORDER BY e.created_at DESC"
+    rows = await db.fetchall(sql, tuple(params))
+    return [_experiment_from_row(r, r["rc"]) for r in rows]
+
+
+async def update_experiment(db: Database, experiment_id: str, *, name: str | None = None,
+                            description: str | None = None) -> Experiment | None:
+    if name is None and description is None:
+        return await get_experiment(db, experiment_id)
+    sets: list[str] = []
+    params: list[Any] = []
+    if name is not None:
+        sets.append("name=?")
+        params.append(name)
+    if description is not None:
+        sets.append("description=?")
+        params.append(description)
+    params.append(experiment_id)
+    await db.execute(f"UPDATE experiments SET {', '.join(sets)} WHERE id=?", tuple(params))
+    return await get_experiment(db, experiment_id)
+
+
+async def delete_experiment(db: Database, experiment_id: str) -> str:
+    if await get_experiment(db, experiment_id) is None:
+        return "not-found"
+    rc = await db.fetchone("SELECT COUNT(*) AS n FROM runs WHERE experiment_id=?", (experiment_id,))
+    if rc and rc["n"]:
+        return "has-runs"
+    await db.execute("DELETE FROM experiments WHERE id=?", (experiment_id,))
+    return "deleted"

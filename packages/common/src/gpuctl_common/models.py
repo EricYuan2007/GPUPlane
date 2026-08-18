@@ -283,6 +283,7 @@ class Project(BaseModel):
     name: str
     description: str = ""
     created_at: int
+    run_count: int = 0          # server-computed, for list/UI display
 
 
 class Experiment(BaseModel):
@@ -291,6 +292,7 @@ class Experiment(BaseModel):
     name: str
     description: str = ""
     created_at: int
+    run_count: int = 0          # server-computed, for list/UI display
 
 
 # ---------------------------------------------------------------- REST request shapes (SDK/CLI)
@@ -326,6 +328,27 @@ class EventCreateRequest(BaseModel):
     step: int | None = None
     severity: EventSeverity = EventSeverity.INFO
     context: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProjectCreateRequest(BaseModel):
+    name: str = Field(min_length=1)
+    description: str = ""
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: str | None = Field(None, min_length=1)
+    description: str | None = None
+
+
+class ExperimentCreateRequest(BaseModel):
+    project_id: str
+    name: str = Field(min_length=1)
+    description: str = ""
+
+
+class ExperimentUpdateRequest(BaseModel):
+    name: str | None = Field(None, min_length=1)
+    description: str | None = None
 
 
 # ---------------------------------------------------------------- config file shapes

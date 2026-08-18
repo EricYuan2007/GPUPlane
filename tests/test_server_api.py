@@ -410,6 +410,35 @@ def test_backup_filename_unique_per_call(client):
     assert Path(r2["backup"]).is_file()
 
 
+def test_project_experiment_crud_and_run_grouping(client):
+    """v0.2: projects/experiments CRUD + run 归组（run_count）+ 删除保护."""
+    p = client.post("/api/v1/projects", headers=WRITE,
+                    json={"name": "proj-a", "description": "d"}).json()
+    assert p["run_count"] == 0
+    e = client.post("/api/v1/experiments", headers=WRITE,
+                    json={"project_id": p["id"], "name": "exp-a"}).json()
+    # experiment under unknown project 404s
+    assert client.post("/api/v1/experiments", headers=WRITE,
+                       json={"project_id": "prj_nope", "name": "x"}).status_code == 404
+    # a run registered under proj-a/exp-a is counted on both
+    run = client.post("/api/v1/runs", headers=SDK,
+                      json={"name": "r", "project": "proj-a", "experiment": "exp-a"}).json()
+    assert run["project_id"] == p["id"] and run["experiment_id"] == e["id"]
+    assert client.get(f"/api/v1/projects/{p['id']}", headers=WRITE).json()["run_count"] == 1
+    assert client.get(f"/api/v1/experiments/{e['id']}", headers=WRITE).json()["run_count"] == 1
+    runs = client.get(f"/api/v1/experiments/{e['id']}/runs", headers=WRITE).json()
+    assert [r["id"] for r in runs] == [run["id"]]
+    # delete is refused while runs reference them (no cascade delete of history)
+    assert client.delete(f"/api/v1/experiments/{e['id']}", headers=WRITE).status_code == 409
+    assert client.delete(f"/api/v1/projects/{p['id']}", headers=WRITE).status_code == 409
+    # patch description works, unknown id 404s
+    pe = client.patch(f"/api/v1/experiments/{e['id']}", headers=WRITE,
+                      json={"description": "new"}).json()
+    assert pe["description"] == "new"
+    assert client.patch("/api/v1/projects/prj_nope", headers=WRITE,
+                        json={"name": "x"}).status_code == 404
+
+
 def test_graceful_disconnect_keeps_jobs_running(tmp_path):
     """P11: a graceful ws close (agent restart) must NOT mark jobs LOST — the
     agent's spooled CANCELLED/SUCCEEDED frames are ground truth on reconnect.
