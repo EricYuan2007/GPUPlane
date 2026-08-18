@@ -23,7 +23,7 @@ function Kpis({ nodes, running, queued, alerts }: {
       <StatCard label="running" value={running?.length ?? 0} />
       <StatCard label="queued" value={queued?.length ?? 0} />
       <StatCard label="active alerts"
-        value={<span className={crit ? "text-[--color-danger]" : alerts.length ? "text-[--color-warning]" : ""}>
+        value={<span className={crit ? "text-(--color-danger)" : alerts.length ? "text-(--color-warning)" : ""}>
           {alerts.length}</span>}
         sub={crit ? `${crit} critical` : alerts.length ? "warning" : "clear"} />
     </div>
@@ -33,21 +33,21 @@ function Kpis({ nodes, running, queued, alerts }: {
 function Alerts({ events }: { events: EventItem[] }) {
   return (
     <CardSection title="alerts" className="min-h-24"
-      extra={<Link to="/events" className="text-xs text-[--color-accent] hover:underline">all events →</Link>}>
+      extra={<Link to="/events" className="text-xs text-(--color-accent) hover:underline">all events →</Link>}>
       {events.length === 0
-        ? <div className="py-2 text-center text-xs text-[--color-success]">no active warnings — fleet is quiet</div>
+        ? <div className="py-2 text-center text-xs text-(--color-success)">no active warnings — fleet is quiet</div>
         : events.map((e) => (
-          <div key={e.id} className="flex items-center gap-2 border-b border-[--color-border-subtle] py-1 text-sm last:border-0">
+          <div key={e.id} className="flex items-center gap-2 border-b border-(--color-border-subtle) py-1 text-sm last:border-0">
             <StatusBadge status={e.severity} />
-            <span className="mono w-44 shrink-0 truncate text-xs text-[--color-tertiary]">{e.type}</span>
+            <span className="mono w-44 shrink-0 truncate text-xs text-(--color-tertiary)">{e.type}</span>
             <span className="flex-1 truncate">
               {e.run_id
-                ? <Link to={`/runs/${e.run_id}`} className="hover:text-[--color-accent]">{e.message}</Link>
+                ? <Link to={`/runs/${e.run_id}`} className="hover:text-(--color-accent)">{e.message}</Link>
                 : e.job_id
-                  ? <Link to={`/jobs/${e.job_id}`} className="hover:text-[--color-accent]">{e.message}</Link>
+                  ? <Link to={`/jobs/${e.job_id}`} className="hover:text-(--color-accent)">{e.message}</Link>
                   : e.message}
             </span>
-            <span className="text-xs text-[--color-tertiary]">{fmtAgo(e.ts)}</span>
+            <span className="text-xs text-(--color-tertiary)">{fmtAgo(e.ts)}</span>
           </div>
         ))}
     </CardSection>
@@ -60,23 +60,23 @@ function ActiveRuns({ runs }: { runs: Run[] | null }) {
     [runs]);
   return (
     <CardSection title={`active runs (${active.length})`}
-      extra={<Link to="/runs" className="text-xs text-[--color-accent] hover:underline">all runs →</Link>}>
+      extra={<Link to="/runs" className="text-xs text-(--color-accent) hover:underline">all runs →</Link>}>
       {active.length === 0
-        ? <div className="py-2 text-center text-xs text-[--color-tertiary]">idle — nothing training right now</div>
+        ? <div className="py-2 text-center text-xs text-(--color-tertiary)">idle — nothing training right now</div>
         : active.map((r) => {
           const p = r.summary?.progress ?? {};
           return (
-            <div key={r.id} className="flex items-center gap-2 border-b border-[--color-border-subtle] py-1 text-sm last:border-0">
-              <Link to={`/runs/${r.id}`} className="mono text-xs text-[--color-accent] hover:underline">
+            <div key={r.id} className="flex items-center gap-2 border-b border-(--color-border-subtle) py-1 text-sm last:border-0">
+              <Link to={`/runs/${r.id}`} className="mono text-xs text-(--color-accent) hover:underline">
                 {shortId(r.id)}
               </Link>
               <span className="truncate font-medium">{r.name || "—"}</span>
               {p.step != null && (
-                <span className="mono text-xs text-[--color-dim]">
+                <span className="mono text-xs text-(--color-dim)">
                   step {p.step}{p.max_steps ? `/${p.max_steps}` : ""}{p.percent != null ? ` (${p.percent}%)` : ""}
                 </span>
               )}
-              <span className="ml-auto text-xs text-[--color-tertiary]">{fmtAgo(r.summary?.updated_at)}</span>
+              <span className="ml-auto text-xs text-(--color-tertiary)">{fmtAgo(r.summary?.updated_at)}</span>
             </div>
           );
         })}
@@ -102,13 +102,13 @@ export function Dashboard() {
       <Kpis nodes={nodesR.data} running={running} queued={queued} alerts={alerts} />
       <Alerts events={alerts} />
       <CardSection title="fleet"
-        extra={<Link to="/nodes" className="text-xs text-[--color-accent] hover:underline">nodes →</Link>}>
+        extra={<Link to="/nodes" className="text-xs text-(--color-accent) hover:underline">nodes →</Link>}>
         {nodesR.loading && !nodesR.data && <Loading />}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
           {nodesR.data?.map((n) => <NodeCard key={n.id} node={n} />)}
         </div>
         {nodesR.data?.length === 0 && (
-          <div className="py-2 text-center text-xs text-[--color-tertiary]">
+          <div className="py-2 text-center text-xs text-(--color-tertiary)">
             no agents connected — start one with `gpuctl agent`
           </div>
         )}

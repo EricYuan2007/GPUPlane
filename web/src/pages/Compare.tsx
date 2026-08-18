@@ -75,11 +75,11 @@ export function Compare() {
           <span className="flex items-center gap-2">
             <span className="inline-block h-2 w-2 rounded-full"
               style={{ background: COLORS[runs.findIndex((x) => x.id === r.id) % COLORS.length] }} />
-            <Link to={`/runs/${r.id}`} className="text-[--color-accent] hover:underline">
+            <Link to={`/runs/${r.id}`} className="text-(--color-accent) hover:underline">
               {r.name || shortId(r.id)}
             </Link>
             {i === 0 && best != null && runs.length > 1 && (
-              <span className="rounded bg-[--color-accent] px-1 text-xs font-semibold text-black">best</span>
+              <span className="rounded bg-(--color-accent) px-1 text-xs font-semibold text-black">best</span>
             )}
           </span>
         );
@@ -87,9 +87,9 @@ export function Compare() {
     { key: "status", header: "status", cell: (r) => <StatusBadge status={r.status} /> },
     { key: "best", header: `best ${effectiveMetric || "metric"}`, className: "mono text-xs",
       cell: (r) => r.summary?.best?.[effectiveMetric]?.value.toPrecision(5) ?? "—" },
-    { key: "step", header: "@step", className: "mono text-xs text-[--color-dim]",
+    { key: "step", header: "@step", className: "mono text-xs text-(--color-dim)",
       cell: (r) => r.summary?.best?.[effectiveMetric]?.step ?? "—" },
-    { key: "created", header: "created", className: "text-xs text-[--color-dim]",
+    { key: "created", header: "created", className: "text-xs text-(--color-dim)",
       cell: (r) => fmtAgo(r.created_at) },
   ];
 
@@ -98,18 +98,18 @@ export function Compare() {
       <PageHeader
         breadcrumbs={[{ label: "Runs", to: "/runs" }, { label: "Compare" }]}
         title="Compare runs" subtitle={`${ids.length} selected`} />
-      {!ids.length && <Empty>no runs selected — pick runs on the <Link to="/runs" className="text-[--color-accent]">Runs page</Link></Empty>}
+      {!ids.length && <Empty>no runs selected — pick runs on the <Link to="/runs" className="text-(--color-accent)">Runs page</Link></Empty>}
       {ids.length > 0 && !runs.length && <Loading />}
       {runs.length > 0 && (
         <>
-          <div className="rounded-lg border border-[--color-border] bg-[--color-panel] p-3">
+          <div className="rounded-lg border border-(--color-border) bg-(--color-panel) p-3">
             <div className="mb-2 flex items-center gap-3">
-              <span className="text-xs font-semibold uppercase text-[--color-dim]">metric</span>
+              <span className="text-xs font-semibold uppercase text-(--color-dim)">metric</span>
               <select value={effectiveMetric} onChange={(e) => setMetric(e.target.value)} className={SELECT}>
                 {metricNames.map((n) => <option key={n} value={n}>{n}{n === primary ? " ★" : ""}</option>)}
                 {!metricNames.length && <option value="">no metrics</option>}
               </select>
-              <span className="text-xs text-[--color-tertiary]">
+              <span className="text-xs text-(--color-tertiary)">
                 {direction === "maximize" ? "higher is better" : "lower is better"}
               </span>
             </div>

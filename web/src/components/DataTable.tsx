@@ -41,14 +41,14 @@ export function DataTable<T>({ rows, columns, keyFn, empty, selectable, selected
   };
 
   return (
-    <div className="overflow-x-auto rounded-lg border border-[--color-border] bg-[--color-panel]">
+    <div className="overflow-x-auto rounded-lg border border-(--color-border) bg-(--color-panel)">
       <table className="w-full text-left text-sm">
-        <thead className="text-xs uppercase tracking-wide text-[--color-dim]">
-          <tr className="border-b border-[--color-border]">
+        <thead className="text-xs uppercase tracking-wide text-(--color-dim)">
+          <tr className="border-b border-(--color-border)">
             {selectable && <th className="w-8 px-2 py-1.5" />}
             {columns.map((c) => (
               <th key={c.key}
-                className={`px-2 py-1.5 font-medium ${c.sort ? "cursor-pointer select-none hover:text-[--color-fg]" : ""} ${c.headerClassName ?? ""}`}
+                className={`px-2 py-1.5 font-medium ${c.sort ? "cursor-pointer select-none hover:text-(--color-fg)" : ""} ${c.headerClassName ?? ""}`}
                 onClick={c.sort ? () => toggleSort(c.key) : undefined}>
                 {c.header}
                 {sort?.key === c.key && <span className="ml-1">{sort.dir === "asc" ? "▲" : "▼"}</span>}
@@ -61,7 +61,7 @@ export function DataTable<T>({ rows, columns, keyFn, empty, selectable, selected
             const id = keyFn(row);
             return (
               <tr key={id}
-                className={`h-8 border-t border-[--color-border-subtle] first:border-0 hover:bg-[--color-panel2] ${onRowClick ? "cursor-pointer" : ""}`}
+                className={`h-8 border-t border-(--color-border-subtle) first:border-0 hover:bg-(--color-panel2) ${onRowClick ? "cursor-pointer" : ""}`}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}>
                 {selectable && (
                   <td className="px-2" onClick={(e) => e.stopPropagation()}>

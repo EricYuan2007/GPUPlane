@@ -67,31 +67,31 @@ function SubmitForm({ onDone }: { onDone: () => void }) {
   const input = INPUT + " w-full";
   return (
     <Card className="mb-4 grid grid-cols-2 gap-3 p-4 md:grid-cols-4">
-      <label className="text-xs text-[--color-dim]">name
+      <label className="text-xs text-(--color-dim)">name
         <input className={input} value={name} onChange={(e) => setName(e.target.value)} placeholder="my-run" /></label>
-      <label className="col-span-2 text-xs text-[--color-dim]">command
+      <label className="col-span-2 text-xs text-(--color-dim)">command
         <input className={`${input} mono`} value={command} onChange={(e) => setCommand(e.target.value)} placeholder="python train.py --epochs 10" /></label>
-      <label className="text-xs text-[--color-dim]">working dir
+      <label className="text-xs text-(--color-dim)">working dir
         <input className={`${input} mono`} value={dir} onChange={(e) => setDir(e.target.value)} placeholder="/path/to/project (on the agent host)" /></label>
-      <label className="text-xs text-[--color-dim]">gpus
+      <label className="text-xs text-(--color-dim)">gpus
         <input type="number" min={0} className={input} value={gpu} disabled={cpuOnly}
           onChange={(e) => setGpu(parseInt(e.target.value) || 0)} /></label>
-      <label className="flex items-end gap-2 pb-2 text-xs text-[--color-dim]">
+      <label className="flex items-end gap-2 pb-2 text-xs text-(--color-dim)">
         <input type="checkbox" checked={cpuOnly} onChange={(e) => setCpuOnly(e.target.checked)} /> cpu only</label>
-      <label className="text-xs text-[--color-dim]">priority
+      <label className="text-xs text-(--color-dim)">priority
         <input type="number" className={input} value={priority} onChange={(e) => setPriority(parseInt(e.target.value) || 0)} /></label>
-      <label className="text-xs text-[--color-dim]">project
+      <label className="text-xs text-(--color-dim)">project
         <input className={input} value={project} onChange={(e) => setProject(e.target.value)} /></label>
-      <label className="text-xs text-[--color-dim]">experiment
+      <label className="text-xs text-(--color-dim)">experiment
         <input className={input} value={experiment} onChange={(e) => setExperiment(e.target.value)} placeholder="optional" /></label>
-      <label className="text-xs text-[--color-dim]">watch dirs (comma)
+      <label className="text-xs text-(--color-dim)">watch dirs (comma)
         <input className={input} value={watchDirs} onChange={(e) => setWatchDirs(e.target.value)} /></label>
-      <label className="text-xs text-[--color-dim]">tb dir
+      <label className="text-xs text-(--color-dim)">tb dir
         <input className={input} value={tbDir} onChange={(e) => setTbDir(e.target.value)} placeholder="optional override" /></label>
-      <label className="col-span-2 text-xs text-[--color-dim]">env (KEY=VAL per line)
+      <label className="col-span-2 text-xs text-(--color-dim)">env (KEY=VAL per line)
         <textarea className={`${input} mono`} rows={2} value={envText} onChange={(e) => setEnvText(e.target.value)} /></label>
       <div className="col-span-2 flex items-end justify-between gap-3 md:col-span-4">
-        <span className="text-xs text-[--color-danger]">{error}</span>
+        <span className="text-xs text-(--color-danger)">{error}</span>
         <Button variant="primary" disabled={busy} onClick={submit}>
           {busy ? "submitting…" : "submit job"}
         </Button>
@@ -133,18 +133,18 @@ export function Jobs() {
 
   const columns: Column<Job>[] = [
     { key: "id", header: "id", className: "mono text-xs",
-      cell: (j) => <span className="text-[--color-accent]">{shortId(j.id)}</span> },
+      cell: (j) => <span className="text-(--color-accent)">{shortId(j.id)}</span> },
     { key: "name", header: "name", cell: (j) => <span className="font-medium">{j.name}</span> },
     { key: "status", header: "status", cell: (j) => <StatusBadge status={j.status} pulse /> },
-    { key: "priority", header: "pri", className: "text-xs text-[--color-dim]",
+    { key: "priority", header: "pri", className: "text-xs text-(--color-dim)",
       sort: (a, b) => a.priority - b.priority, cell: (j) => j.priority },
-    { key: "attempt", header: "att", className: "text-xs text-[--color-dim]",
+    { key: "attempt", header: "att", className: "text-xs text-(--color-dim)",
       cell: (j) => `${j.attempt}/${j.max_attempts}` },
-    { key: "command", header: "command", className: "mono max-w-[280px] truncate text-xs text-[--color-dim]",
+    { key: "command", header: "command", className: "mono max-w-[280px] truncate text-xs text-(--color-dim)",
       cell: (j) => j.command.join(" ") },
-    { key: "created", header: "created", className: "text-xs text-[--color-dim]",
+    { key: "created", header: "created", className: "text-xs text-(--color-dim)",
       sort: (a, b) => a.created_at - b.created_at, cell: (j) => fmtTs(j.created_at) },
-    { key: "duration", header: "duration", className: "text-xs text-[--color-dim]",
+    { key: "duration", header: "duration", className: "text-xs text-(--color-dim)",
       cell: (j) => j.started_at
         ? `${Math.round(((j.finished_at ?? Date.now()) - j.started_at) / 1000)}s` : "-" },
     { key: "actions", header: "", cell: (j) => (
@@ -152,7 +152,7 @@ export function Jobs() {
         {(j.status === "RUNNING" || j.status === "QUEUED") && (
           <Button variant="warn" onClick={() => act(j.id, "cancel")}>cancel</Button>
         )}
-        {(j.status === "FAILED" || j.status === "CANCELLED" || j.status === "LOST") && (
+        {(j.status === "FAILED" || j.status === "CANCELLED" || j.status === "LOST" || j.status === "SUCCEEDED") && (
           <Button variant="primary" onClick={() => act(j.id, "retry")}>retry</Button>
         )}
       </span>

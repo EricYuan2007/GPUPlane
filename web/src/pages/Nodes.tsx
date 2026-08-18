@@ -12,7 +12,7 @@ function SnapshotPanel({ nodeId }: { nodeId: string }) {
     <div className="grid grid-cols-2 gap-2 p-3 md:grid-cols-4">
       {names.map((n) => (
         <div key={n} className="rounded bg-black/30 px-2 py-1.5">
-          <div className="mono text-xs text-[--color-tertiary]">{n}</div>
+          <div className="mono text-xs text-(--color-tertiary)">{n}</div>
           <div className="mono text-sm">
             {n.includes("_mb") ? fmtMb(snap!.metrics[n].value)
               : n.includes("percent") || n.includes("utilization") ? `${snap!.metrics[n].value.toFixed(1)}%`
@@ -20,7 +20,7 @@ function SnapshotPanel({ nodeId }: { nodeId: string }) {
           </div>
         </div>
       ))}
-      {!names.length && <div className="text-xs text-[--color-dim]">no metrics reported yet</div>}
+      {!names.length && <div className="text-xs text-(--color-dim)">no metrics reported yet</div>}
     </div>
   );
 }
@@ -29,18 +29,18 @@ function NodeDetail({ node }: { node: Node }) {
   return (
     <div>
       <div className="grid grid-cols-2 gap-3 p-3 text-sm md:grid-cols-4">
-        <div><span className="text-[--color-dim]">agent</span> v{node.agent_version}</div>
-        <div><span className="text-[--color-dim]">driver</span> {node.hardware.driver_version || "-"}</div>
-        <div><span className="text-[--color-dim]">cuda</span> {node.hardware.cuda_version || "-"}</div>
-        <div><span className="text-[--color-dim]">labels</span> {node.labels.join(", ") || "-"}</div>
+        <div><span className="text-(--color-dim)">agent</span> v{node.agent_version}</div>
+        <div><span className="text-(--color-dim)">driver</span> {node.hardware.driver_version || "-"}</div>
+        <div><span className="text-(--color-dim)">cuda</span> {node.hardware.cuda_version || "-"}</div>
+        <div><span className="text-(--color-dim)">labels</span> {node.labels.join(", ") || "-"}</div>
       </div>
       {node.slots.length > 0 && (
         <div className="px-3 pb-2">
-          <div className="mb-1 text-xs uppercase text-[--color-tertiary]">gpu slots</div>
+          <div className="mb-1 text-xs uppercase text-(--color-tertiary)">gpu slots</div>
           <div className="flex flex-wrap gap-2">
             {node.slots.map((s) => (
               <span key={s.id} className={`mono rounded border px-2 py-1 text-xs ${s.owner_job_id
-                ? "border-[--color-info]/40 text-[--color-info]" : "border-[--color-border] text-[--color-dim]"}`}>
+                ? "border-(--color-info)/40 text-(--color-info)" : "border-(--color-border) text-(--color-dim)"}`}>
                 gpu{s.gpu_index}{" "}
                 {s.owner_job_id
                   ? <Link to={`/jobs/${s.owner_job_id}`} className="hover:underline">→ {shortId(s.owner_job_id)}</Link>

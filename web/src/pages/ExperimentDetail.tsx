@@ -99,21 +99,21 @@ export function ExperimentDetail() {
           <span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: colorOf(r.id) }} />
           <span className="font-medium">{r.name || shortId(r.id)}</span>
           {isBest && (
-            <span className="ml-2 rounded bg-[--color-accent] px-1 text-[--color-surface-0] text-[10px] font-semibold">best</span>
+            <span className="ml-2 rounded bg-(--color-accent) px-1 text-(--color-surface-0) text-[10px] font-semibold">best</span>
           )}
         </span>
       );
     } },
     { key: "status", header: "status",
       cell: (r) => <StatusBadge status={r.summary?.status ?? r.status} /> },
-    { key: "source", header: "source", className: "text-xs text-[--color-dim]", cell: (r) => r.source },
+    { key: "source", header: "source", className: "text-xs text-(--color-dim)", cell: (r) => r.source },
     { key: "best", header: `best ${effectiveMetric || "metric"}`, className: "mono text-right",
       headerClassName: "text-right",
       cell: (r) => bestOf(r, effectiveMetric)?.value.toPrecision(5) ?? "-" },
-    { key: "step", header: "@step", className: "mono text-right text-[--color-dim]",
+    { key: "step", header: "@step", className: "mono text-right text-(--color-dim)",
       headerClassName: "text-right",
       cell: (r) => bestOf(r, effectiveMetric)?.step ?? "-" },
-    { key: "created", header: "created", className: "text-right text-xs text-[--color-dim]",
+    { key: "created", header: "created", className: "text-right text-xs text-(--color-dim)",
       headerClassName: "text-right",
       cell: (r) => fmtAgo(r.created_at) },
   ];
@@ -138,7 +138,7 @@ export function ExperimentDetail() {
             {metricNames.map((n) => <option key={n} value={n}>{n}{n === primary ? " ★" : ""}</option>)}
             {!metricNames.length && <option value="">no metrics</option>}
           </select>
-          <span className="text-xs text-[--color-tertiary]">
+          <span className="text-xs text-(--color-tertiary)">
             {direction === "maximize" ? "higher is better" : "lower is better"} · table sorted by best {effectiveMetric || "-"}
           </span>
         </>}>

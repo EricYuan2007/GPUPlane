@@ -2,10 +2,10 @@ import { useEffect, useState, type ReactNode } from "react";
 
 export function StatCard({ label, value, sub }: { label: string; value: ReactNode; sub?: string }) {
   return (
-    <div className="rounded-lg border border-[--color-border] bg-[--color-panel] px-3 py-2">
-      <div className="text-xs uppercase tracking-wide text-[--color-dim]">{label}</div>
+    <div className="rounded-lg border border-(--color-border) bg-(--color-panel) px-3 py-2">
+      <div className="text-xs uppercase tracking-wide text-(--color-dim)">{label}</div>
       <div className="mt-0.5 text-lg font-semibold">{value}</div>
-      {sub && <div className="text-xs text-[--color-tertiary]">{sub}</div>}
+      {sub && <div className="text-xs text-(--color-tertiary)">{sub}</div>}
     </div>
   );
 }
@@ -45,7 +45,7 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[] = [
 export function ErrorBanner({ error }: { error: string | null }) {
   if (!error) return null;
   return (
-    <div className="rounded border border-[--color-danger]/40 bg-[--color-danger]/10 px-3 py-1.5 text-xs text-[--color-danger]">
+    <div className="rounded border border-(--color-danger)/40 bg-(--color-danger)/10 px-3 py-1.5 text-xs text-(--color-danger)">
       connection problem: {error} — showing last known data
     </div>
   );
@@ -53,7 +53,7 @@ export function ErrorBanner({ error }: { error: string | null }) {
 
 export function Empty({ children }: { children: ReactNode }) {
   return (
-    <div className="rounded border border-dashed border-[--color-border] p-6 text-center text-[--color-dim]">
+    <div className="rounded border border-dashed border-(--color-border) p-6 text-center text-(--color-dim)">
       {children}
     </div>
   );
@@ -61,5 +61,5 @@ export function Empty({ children }: { children: ReactNode }) {
 
 /** First-load placeholder while a poll has not returned yet. */
 export function Loading({ label = "loading…" }: { label?: string }) {
-  return <div className="p-6 text-center text-xs text-[--color-tertiary]">{label}</div>;
+  return <div className="p-6 text-center text-xs text-(--color-tertiary)">{label}</div>;
 }

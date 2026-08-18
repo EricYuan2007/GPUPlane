@@ -59,7 +59,7 @@ function MetricDefTable({ defs, onSaved }: { defs: MetricDefinition[]; onSaved: 
   };
   return (
     <table className="w-full text-xs">
-      <thead className="text-[--color-tertiary] uppercase">
+      <thead className="text-(--color-tertiary) uppercase">
         <tr>
           <th className="py-1 text-left">metric</th><th className="text-left">display</th>
           <th className="text-left">direction</th><th className="text-center">primary</th>
@@ -67,9 +67,9 @@ function MetricDefTable({ defs, onSaved }: { defs: MetricDefinition[]; onSaved: 
       </thead>
       <tbody>
         {defs.map((d) => (
-          <tr key={d.name} className="h-8 border-t border-[--color-border-subtle]">
+          <tr key={d.name} className="h-8 border-t border-(--color-border-subtle)">
             <td className="mono py-1">{d.name}</td>
-            <td className="py-1 text-[--color-dim]">{d.display_name || "-"}</td>
+            <td className="py-1 text-(--color-dim)">{d.display_name || "-"}</td>
             <td className="py-1">
               <select
                 value={d.direction}
@@ -114,21 +114,21 @@ export function Experiments() {
         <CardSection title="projects">
           <table className="mb-2 w-full text-xs">
             <tbody>
-              <tr className={selected === "" ? "bg-[--color-panel2]" : ""}>
+              <tr className={selected === "" ? "bg-(--color-panel2)" : ""}>
                 <td className="py-1">
-                  <button className="text-[--color-accent] hover:underline" onClick={() => setSelected("")}>
+                  <button className="text-(--color-accent) hover:underline" onClick={() => setSelected("")}>
                     (all projects)
                   </button>
                 </td>
-                <td className="text-right text-[--color-dim]" />
+                <td className="text-right text-(--color-dim)" />
               </tr>
               {projects.map((p) => (
-                <tr key={p.id} className={`border-t border-[--color-border-subtle] ${selected === p.id ? "bg-[--color-panel2]" : ""}`}>
+                <tr key={p.id} className={`border-t border-(--color-border-subtle) ${selected === p.id ? "bg-(--color-panel2)" : ""}`}>
                   <td className="py-1">
                     <button className="hover:underline" onClick={() => setSelected(p.id)}>{p.name}</button>
-                    <span className="ml-2 mono text-[--color-tertiary]">{shortId(p.id)}</span>
+                    <span className="ml-2 mono text-(--color-tertiary)">{shortId(p.id)}</span>
                   </td>
-                  <td className="py-1 text-right text-[--color-dim]">{p.run_count} runs · {fmtAgo(p.created_at)}</td>
+                  <td className="py-1 text-right text-(--color-dim)">{p.run_count} runs · {fmtAgo(p.created_at)}</td>
                 </tr>
               ))}
             </tbody>
@@ -141,26 +141,26 @@ export function Experiments() {
           <table className="mb-2 w-full text-xs">
             <tbody>
               {experiments.map((e) => (
-                <tr key={e.id} className="h-8 border-t border-[--color-border-subtle]">
+                <tr key={e.id} className="h-8 border-t border-(--color-border-subtle)">
                   <td className="py-1">
-                    <Link to={`/experiments/${e.id}`} className="text-[--color-accent] hover:underline">
+                    <Link to={`/experiments/${e.id}`} className="text-(--color-accent) hover:underline">
                       {e.name}
                     </Link>
-                    <span className="ml-2 mono text-[--color-tertiary]">{shortId(e.id)}</span>
+                    <span className="ml-2 mono text-(--color-tertiary)">{shortId(e.id)}</span>
                   </td>
-                  <td className="py-1 text-right text-[--color-dim]">{e.run_count} runs · {fmtAgo(e.created_at)}</td>
+                  <td className="py-1 text-right text-(--color-dim)">{e.run_count} runs · {fmtAgo(e.created_at)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
           {!experiments.length && <Empty>no experiments {selected ? "in this project" : "yet"}</Empty>}
           {selected && <div className="mt-2"><NewExperimentForm projectId={selected} onCreated={refresh} /></div>}
-          {!selected && <div className="text-xs text-[--color-tertiary]">select a project to add an experiment</div>}
+          {!selected && <div className="text-xs text-(--color-tertiary)">select a project to add an experiment</div>}
         </CardSection>
       </div>
 
       <CardSection title="metric definitions"
-        extra={<span className="text-xs normal-case text-[--color-tertiary]">direction + primary drive checkpoint recommendation</span>}>
+        extra={<span className="text-xs normal-case text-(--color-tertiary)">direction + primary drive checkpoint recommendation</span>}>
         <MetricDefTable defs={defs} onSaved={refresh} />
         {!defs.length && <Empty>no metrics reported yet — definitions appear once runs log metrics</Empty>}
       </CardSection>

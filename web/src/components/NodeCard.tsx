@@ -10,7 +10,7 @@ export function Meter({ label, pct, detail }: { label: string; pct: number | nul
   const color = pct == null ? "#555" : p < 60 ? "#4cc38a" : p < 85 ? "#e5c07b" : "#e06c75";
   return (
     <div>
-      <div className="flex items-baseline justify-between text-xs uppercase text-[--color-tertiary]">
+      <div className="flex items-baseline justify-between text-xs uppercase text-(--color-tertiary)">
         <span>{label}</span>
         <span className="mono normal-case">{detail}</span>
       </div>
@@ -46,16 +46,16 @@ export function NodeCard({ node, expanded, onToggle, children }: {
   const memPct = memUsed != null && node.hardware.mem_mb ? (100 * memUsed) / node.hardware.mem_mb : null;
 
   return (
-    <div className="rounded-lg border border-[--color-border] bg-[--color-panel]">
+    <div className="rounded-lg border border-(--color-border) bg-(--color-panel)">
       <div className={`p-3 ${onToggle ? "cursor-pointer" : ""}`} onClick={onToggle}>
         <div className="flex items-center gap-2">
-          {onToggle && <span className="text-xs text-[--color-tertiary]">{expanded ? "▾" : "▸"}</span>}
+          {onToggle && <span className="text-xs text-(--color-tertiary)">{expanded ? "▾" : "▸"}</span>}
           <span className="font-semibold">{node.name}</span>
           <StatusBadge status={node.status} />
-          {node.busy && <span className="rounded bg-[--color-info]/15 px-1.5 py-0.5 text-xs text-[--color-info]">busy</span>}
-          <span className="ml-auto mono text-xs text-[--color-tertiary]">{shortId(node.id)}</span>
+          {node.busy && <span className="rounded bg-(--color-info)/15 px-1.5 py-0.5 text-xs text-(--color-info)">busy</span>}
+          <span className="ml-auto mono text-xs text-(--color-tertiary)">{shortId(node.id)}</span>
         </div>
-        <div className="mt-1 text-xs text-[--color-dim]">
+        <div className="mt-1 text-xs text-(--color-dim)">
           {node.hardware.gpus.length
             ? node.hardware.gpus.map((g) => `${g.model} ${fmtMb(g.vram_mb)}`).join(" · ")
             : "no GPU"}
@@ -69,7 +69,7 @@ export function NodeCard({ node, expanded, onToggle, children }: {
             return (
               <div key={g.index} className="flex items-end gap-3">
                 <div>
-                  <div className="text-xs uppercase text-[--color-tertiary]">
+                  <div className="text-xs uppercase text-(--color-tertiary)">
                     gpu{g.index} util {util != null ? `${util.toFixed(0)}%` : "—"}
                   </div>
                   <Sparkline values={sparkOf(`gpu${g.index}.utilization`)} max={100} />
@@ -83,7 +83,7 @@ export function NodeCard({ node, expanded, onToggle, children }: {
           })}
           <div className="flex items-end gap-3">
             <div>
-              <div className="text-xs uppercase text-[--color-tertiary]">
+              <div className="text-xs uppercase text-(--color-tertiary)">
                 cpu {cpuUtil != null ? `${cpuUtil.toFixed(0)}%` : "—"}
               </div>
               <Sparkline values={sparkOf("cpu.utilization")} max={100} color="#5ea6ff" />
@@ -92,12 +92,12 @@ export function NodeCard({ node, expanded, onToggle, children }: {
               <Meter label="mem" pct={memPct}
                 detail={memUsed != null ? `${fmtMb(memUsed)} / ${fmtMb(node.hardware.mem_mb)}` : "—"} />
             </div>
-            <div className="pb-0.5 text-xs text-[--color-tertiary]">hb {fmtAgo(node.last_heartbeat_at)}</div>
+            <div className="pb-0.5 text-xs text-(--color-tertiary)">hb {fmtAgo(node.last_heartbeat_at)}</div>
           </div>
         </div>
       </div>
       {expanded && children && (
-        <div className="border-t border-[--color-border]">{children}</div>
+        <div className="border-t border-(--color-border)">{children}</div>
       )}
     </div>
   );

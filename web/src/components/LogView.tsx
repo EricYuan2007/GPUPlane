@@ -70,8 +70,8 @@ export function LogView({ jobId, running }: Props) {
           <button key={s}
             onClick={() => setStream(s)}
             className={`rounded px-2 py-1 border ${stream === s
-              ? "border-[--color-accent] text-[--color-accent] bg-[--color-panel2]"
-              : "border-[--color-border] text-[--color-dim] hover:text-[--color-fg]"}`}>
+              ? "border-(--color-accent) text-(--color-accent) bg-(--color-panel2)"
+              : "border-(--color-border) text-(--color-dim) hover:text-(--color-fg)"}`}>
             {s}
           </button>
         ))}
@@ -83,20 +83,20 @@ export function LogView({ jobId, running }: Props) {
           </button>
         )}
         <button onClick={() => (paused ? resume() : setPaused(true))}
-          className="rounded border border-[--color-border] px-2 py-1 text-[--color-dim] hover:text-[--color-fg]">
+          className="rounded border border-(--color-border) px-2 py-1 text-(--color-dim) hover:text-(--color-fg)">
           {paused ? "▶ resume" : "⏸ pause"}
         </button>
-        <span className="text-[--color-dim]">{lines.length} lines</span>
+        <span className="text-(--color-dim)">{lines.length} lines</span>
       </div>
       <div ref={box} onScroll={onScroll}
-        className="scroll-thin h-[480px] overflow-y-auto rounded border border-[--color-border] bg-black/40 p-2">
+        className="scroll-thin h-[480px] overflow-y-auto rounded border border-(--color-border) bg-black/40 p-2">
         <pre className="mono text-[12px] leading-[1.5] whitespace-pre-wrap break-all">
           {lines.map((l, i) => (
             <div key={i} className={l.stream === "stderr" ? "text-red-300/90" : undefined}>
               {l.line}
             </div>
           ))}
-          {lines.length === 0 && <div className="text-[--color-dim]">no logs yet</div>}
+          {lines.length === 0 && <div className="text-(--color-dim)">no logs yet</div>}
         </pre>
       </div>
     </div>

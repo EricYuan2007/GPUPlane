@@ -26,10 +26,10 @@ function Login() {
             window.location.reload();
           }
         }}
-        className="w-[380px] rounded-lg border border-[--color-border] bg-[--color-panel] p-6"
+        className="w-[380px] rounded-lg border border-(--color-border) bg-(--color-panel) p-6"
       >
-        <div className="mb-1 text-lg font-semibold">GPU<span className="text-[--color-accent]">Plane</span></div>
-        <div className="mb-4 text-xs text-[--color-dim]">
+        <div className="mb-1 text-lg font-semibold">GPU<span className="text-(--color-accent)">Plane</span></div>
+        <div className="mb-4 text-xs text-(--color-dim)">
           enter an API token (see ~/.gpuctl/server.yaml on the server host)
         </div>
         <input
@@ -38,9 +38,9 @@ function Login() {
           value={value}
           onChange={(e) => setValue(e.target.value)}
           placeholder="token"
-          className="mb-3 w-full rounded border border-[--color-border] bg-black/30 px-3 py-2 mono text-sm outline-none focus:border-[--color-accent]"
+          className="mb-3 w-full rounded border border-(--color-border) bg-black/30 px-3 py-2 mono text-sm outline-none focus:border-(--color-accent)"
         />
-        <button className="w-full rounded bg-[--color-accent] py-2 text-sm font-semibold text-black hover:opacity-90">
+        <button className="w-full rounded bg-(--color-accent) py-2 text-sm font-semibold text-black hover:opacity-90">
           Connect
         </button>
       </form>
@@ -59,27 +59,27 @@ const NAV = [
 
 function Sidebar() {
   return (
-    <aside className="fixed inset-y-0 left-0 flex w-56 flex-col border-r border-[--color-border] bg-[--color-panel]">
+    <aside className="fixed inset-y-0 left-0 flex w-56 flex-col border-r border-(--color-border) bg-(--color-panel)">
       <div className="px-4 py-4 text-sm font-bold tracking-wide">
-        GPU<span className="text-[--color-accent]">Plane</span>
+        GPU<span className="text-(--color-accent)">Plane</span>
       </div>
       <nav className="flex flex-col gap-0.5 px-2">
         {NAV.map((n) => (
           <NavLink key={n.to} to={n.to} end={n.end as boolean | undefined}
             className={({ isActive }) =>
               `flex items-center gap-2.5 rounded-md px-3 py-1.5 text-sm ${isActive
-                ? "bg-[--color-panel2] text-[--color-fg] font-medium"
-                : "text-[--color-dim] hover:text-[--color-fg] hover:bg-[--color-panel2]/50"}`}>
+                ? "bg-(--color-panel2) text-(--color-fg) font-medium"
+                : "text-(--color-dim) hover:text-(--color-fg) hover:bg-(--color-panel2)/50"}`}>
             <span className="w-4 text-center text-xs">{n.icon}</span>
             {n.label}
           </NavLink>
         ))}
       </nav>
-      <div className="mt-auto border-t border-[--color-border-subtle] p-3">
-        <div className="mono text-xs text-[--color-tertiary]">token …{getToken().slice(-6)}</div>
+      <div className="mt-auto border-t border-(--color-border-subtle) p-3">
+        <div className="mono text-xs text-(--color-tertiary)">token …{getToken().slice(-6)}</div>
         <button
           onClick={() => { clearToken(); window.location.reload(); }}
-          className="mt-1.5 text-xs text-[--color-dim] hover:text-[--color-fg]">
+          className="mt-1.5 text-xs text-(--color-dim) hover:text-(--color-fg)">
           logout
         </button>
       </div>

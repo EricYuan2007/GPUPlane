@@ -45,7 +45,7 @@ export function FilterBar({ search, searchPlaceholder = "search…", onSearch, f
         </select>
       ))}
       {count !== undefined && (
-        <span className="text-xs text-[--color-tertiary]">{count} items</span>
+        <span className="text-xs text-(--color-tertiary)">{count} items</span>
       )}
       {extra && <div className="ml-auto flex items-center gap-2">{extra}</div>}
     </div>

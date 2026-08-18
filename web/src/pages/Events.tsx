@@ -104,30 +104,30 @@ export function Events() {
         searchPlaceholder="filter by run / job / node id…"
         count={rows.length} />
       {poll.loading && !poll.data && !live && <Loading />}
-      <div className="rounded-lg border border-[--color-border] bg-[--color-panel]">
+      <div className="rounded-lg border border-(--color-border) bg-(--color-panel)">
         {rows.map((e) => (
           <div key={e.id}
-            className="flex h-8 items-center gap-2 border-b border-[--color-border-subtle] px-3 text-sm last:border-0">
+            className="flex h-8 items-center gap-2 border-b border-(--color-border-subtle) px-3 text-sm last:border-0">
             <StatusBadge status={e.severity} />
-            <span className="mono w-48 shrink-0 truncate text-xs text-[--color-tertiary]">{e.type}</span>
+            <span className="mono w-48 shrink-0 truncate text-xs text-(--color-tertiary)">{e.type}</span>
             <span className="flex-1 truncate">
               {e.run_id
-                ? <Link to={`/runs/${e.run_id}`} className="hover:text-[--color-accent]">{e.message}</Link>
+                ? <Link to={`/runs/${e.run_id}`} className="hover:text-(--color-accent)">{e.message}</Link>
                 : e.job_id
-                  ? <Link to={`/jobs/${e.job_id}`} className="hover:text-[--color-accent]">{e.message}</Link>
+                  ? <Link to={`/jobs/${e.job_id}`} className="hover:text-(--color-accent)">{e.message}</Link>
                   : e.message}
             </span>
             {e.node_id && (
-              <Link to="/nodes" className="mono text-xs text-[--color-dim] hover:text-[--color-accent]">
+              <Link to="/nodes" className="mono text-xs text-(--color-dim) hover:text-(--color-accent)">
                 {e.node_id.slice(0, 12)}
               </Link>
             )}
-            {e.step != null && <span className="mono text-xs text-[--color-tertiary]">step {e.step}</span>}
-            <span className="text-xs text-[--color-tertiary]">{fmtTs(e.ts)}</span>
+            {e.step != null && <span className="mono text-xs text-(--color-tertiary)">step {e.step}</span>}
+            <span className="text-xs text-(--color-tertiary)">{fmtTs(e.ts)}</span>
           </div>
         ))}
         {rows.length === 0 && (
-          <div className="p-6 text-center text-xs text-[--color-tertiary]">
+          <div className="p-6 text-center text-xs text-(--color-tertiary)">
             {live ? "listening… new events appear here" : "no events match the filters"}
           </div>
         )}

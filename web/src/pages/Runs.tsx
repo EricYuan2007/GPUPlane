@@ -68,11 +68,11 @@ export function Runs() {
 
   const columns: Column<Run>[] = [
     { key: "id", header: "id", className: "mono text-xs",
-      cell: (r) => <span className="text-[--color-accent]">{shortId(r.id)}</span> },
+      cell: (r) => <span className="text-(--color-accent)">{shortId(r.id)}</span> },
     { key: "name", header: "name",
       cell: (r) => <span className="font-medium">{r.name || "—"}</span> },
     { key: "status", header: "status", cell: (r) => <StatusBadge status={r.status} /> },
-    { key: "group", header: "project / experiment", className: "text-xs text-[--color-dim]",
+    { key: "group", header: "project / experiment", className: "text-xs text-(--color-dim)",
       cell: (r) => `${projName.get(r.project_id ?? "") ?? "—"} / ${expName.get(r.experiment_id ?? "") ?? "—"}` },
     { key: "step", header: "step", className: "mono text-xs",
       sort: (a, b) => (a.summary?.progress?.step ?? -1) - (b.summary?.progress?.step ?? -1),
@@ -83,9 +83,9 @@ export function Runs() {
         const b = primary ? r.summary?.best?.[primary] : null;
         return b ? b.value.toPrecision(5) : "—";
       } },
-    { key: "updated", header: "updated", className: "text-xs text-[--color-dim]",
+    { key: "updated", header: "updated", className: "text-xs text-(--color-dim)",
       cell: (r) => fmtAgo(r.summary?.updated_at ?? r.created_at) },
-    { key: "created", header: "created", className: "text-xs text-[--color-dim]",
+    { key: "created", header: "created", className: "text-xs text-(--color-dim)",
       sort: (a, b) => a.created_at - b.created_at,
       cell: (r) => fmtAgo(r.created_at) },
   ];
@@ -95,7 +95,7 @@ export function Runs() {
       <PageHeader title="Runs" subtitle={primary ? `primary metric: ${primary}` : undefined}
         actions={selected.size > 0 && (
           <>
-            <span className="text-xs text-[--color-dim]">{selected.size} selected</span>
+            <span className="text-xs text-(--color-dim)">{selected.size} selected</span>
             <Button variant="primary" disabled={selected.size < 2}
               onClick={() => nav(`/compare?runs=${[...selected].join(",")}`)}>
               compare →
@@ -129,7 +129,7 @@ export function Runs() {
             empty={<Empty>no runs match — submit a job or adjust filters</Empty>} />
         )}
       {rows.length > 0 && (
-        <div className="mt-2 text-xs text-[--color-tertiary]">
+        <div className="mt-2 text-xs text-(--color-tertiary)">
           tick checkboxes, then “compare →” for an overlay chart
           {primary ? "" : " · set a primary metric on the Experiments page to enable best-value sorting"}
         </div>
