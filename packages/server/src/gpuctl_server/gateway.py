@@ -266,13 +266,17 @@ async def finalize_job(
     if job is None or job.status.is_terminal:
         return
 
-    # retry: FAILED + attempts left + not user-cancelled + not OOM (OOM 不自动重试)
-    if (
-        final == JobStatus.FAILED
-        and job.attempt < job.max_attempts
-        and not job.cancel_requested
-        and failure_reason != FailureReason.OOM.value
-    ):
+    # retry classification (v0.2): requeue only plausibly-transient failures.
+    # OOM / bad exit code / dispatch failure are deterministic — retrying them
+    # just burns attempts. SIGNAL (OOM-killer, preemption) and LOST (agent
+    # crash) are transient and worth another attempt.
+    _NO_RETRY = {
+        FailureReason.OOM.value,
+        FailureReason.EXIT_CODE.value,
+        FailureReason.DISPATCH_FAILED.value,
+    }
+    retryable = final == JobStatus.FAILED and failure_reason not in _NO_RETRY
+    if retryable and job.attempt < job.max_attempts and not job.cancel_requested:
         await store.update_job_status(
             db, job_id, JobStatus.QUEUED, failure_reason=failure_reason, exit_code=exit_code
         )

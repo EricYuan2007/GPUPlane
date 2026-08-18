@@ -410,6 +410,61 @@ def test_backup_filename_unique_per_call(client):
     assert Path(r2["backup"]).is_file()
 
 
+def test_finalize_job_retry_classification(tmp_path):
+    """v0.2: finalize_job requeues only plausibly-transient failures. OOM /
+    EXIT_CODE / DISPATCH_FAILED are deterministic and fail permanently;
+    SIGNAL (OOM-killer / preemption) is transient and retried up to max_attempts."""
+    import asyncio
+
+    from gpuctl_common.enums import JobStatus, RunSource
+    from gpuctl_common.models import HardwareInfo, JobSubmit, ServerConfig
+    from gpuctl_server import store
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.db import Database
+    from gpuctl_server.gateway import finalize_job
+    from gpuctl_server.pubsub import PubSub
+
+    async def run():
+        db = Database(tmp_path / "t.db")
+        await db.connect()
+        try:
+            node = await store.upsert_node(db, "n1", "0.1.0", HardwareInfo(), labels=[])
+            ctx = AppCtx(config=ServerConfig(data_dir=str(tmp_path)), db=db, bus=PubSub())
+
+            async def mkjob(reason_final, max_attempts=3):
+                job = await store.create_job(
+                    db, JobSubmit(name=f"j-{reason_final}", command=["true"],
+                                  max_attempts=max_attempts))
+                await store.update_job_status(db, job.id, JobStatus.RUNNING, node_id=node.id,
+                                              attempt=1)
+                r = await store.create_run(db, job_id=job.id, attempt=1, node_id=node.id,
+                                           source=RunSource.JOB, name="x")
+                return job, r.id
+
+            # transient (SIGNAL) -> requeued
+            j, rid = await mkjob("sig")
+            await finalize_job(ctx, j.id, JobStatus.FAILED, exit_code=-9,
+                               failure_reason="SIGNAL", run_id=rid)
+            assert (await store.get_job(db, j.id)).status == JobStatus.QUEUED
+
+            # deterministic (OOM / EXIT_CODE / DISPATCH_FAILED) -> stays FAILED
+            for reason in ("OOM", "EXIT_CODE", "DISPATCH_FAILED"):
+                j2, rid2 = await mkjob(reason)
+                await finalize_job(ctx, j2.id, JobStatus.FAILED, exit_code=1,
+                                   failure_reason=reason, run_id=rid2)
+                assert (await store.get_job(db, j2.id)).status == JobStatus.FAILED, reason
+
+            # transient but out of attempts -> FAILED
+            j3, rid3 = await mkjob("sig2", max_attempts=1)
+            await finalize_job(ctx, j3.id, JobStatus.FAILED, exit_code=-9,
+                               failure_reason="SIGNAL", run_id=rid3)
+            assert (await store.get_job(db, j3.id)).status == JobStatus.FAILED
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
 def test_project_experiment_crud_and_run_grouping(client):
     """v0.2: projects/experiments CRUD + run 归组（run_count）+ 删除保护."""
     p = client.post("/api/v1/projects", headers=WRITE,
