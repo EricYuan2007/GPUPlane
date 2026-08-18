@@ -1,0 +1,134 @@
+# GPUPlane
+
+**Agent-native training control plane for personal & small-scale GPU environments.**
+个人 GPU 训练的控制面：任务排队与调度、实时指标/日志、checkpoint 登记、事件诊断 —— 为 Agent（MCP）与浏览器而生，不再依赖 SSH + tmux + 肉眼盯 loss。
+
+> 设计文档见 [`docs/`](docs/README.md)（产品调研 / 产品设计 / 系统设计 / MVP 路线图）。
+
+## 特性（v0.1）
+
+- **训练代码零侵入**：`python train.py` 永远是独立可跑的；GPUPlane 只做进程托管与观测，SDK 完全可选且永不向训练进程抛异常。
+- **GPU 槽位调度**：按卡独占分配（不靠利用率猜空闲），优先级队列、失败自动重试（OOM 除外）、`CUDA_VISIBLE_DEVICES` 自动注入。
+- **三级指标接入**：TensorBoard 目录实时 tail（L1，零改动）、SDK 直报（L2，`from gpuctl import run`）、系统指标 NVML（L3）。
+- **日志**：agent 全量落盘 + server 尾部 2000 行 + SSE 实时流，`gpuctl logs -f` 直接追。
+- **Checkpoint 发现**：watch 目录防抖扫描，按 step 关联 best 指标。
+- **事件语义层**：LOSS_NAN / OOM / DISK_LOW / 生命周期事件，规则引擎确定性判定。
+- **SQLite 单文件**：无 Kafka/Redis/Postgres，WAL 模式，一条命令在线备份。
+- **离线韧性**：agent 本地 jsonl spool，断连重放；server 端游标幂等去重，agent 重启不丢不重。
+
+## 快速开始（30 分钟部署标准）
+
+环境：Python ≥3.12，[uv](https://docs.astral.sh/uv/)。
+
+```bash
+git clone <repo> && cd GPUPlane
+uv sync                          # 安装全部组件（server/agent/cli/sdk）
+
+# 1. 启动 server（GPU 机器上；首启自动生成 admin token 写入 ~/.gpuctl/server.yaml）
+uv run gpuctl-server
+
+# 2. 启动 agent（同机；token 从 server.yaml 复制到 ~/.gpuctl/agent.yaml）
+uv run gpuctl-agent
+
+# 3. 提交训练（cpu_only 示例先跑通，再上 GPU）
+uv run gpuctl job submit -n mnist -g 1 \
+  -d "$PWD/examples/mnist" --watch checkpoints \
+  -- python train.py --epochs 3
+
+# 注意：-d/--working-dir 按【agent 所在机器】解释，CLI 不做本地改写；
+# 从笔记本向远端提交时传远端绝对路径。
+
+# 4. 观测
+uv run gpuctl status             # 节点/队列总览
+uv run gpuctl job list           # 任务状态
+uv run gpuctl logs -f <job-id>   # 实时日志
+uv run gpuctl run show <run-id>  # 指标摘要（latest/best/trend）
+
+# 5. Web UI（server 自动托管 web/dist；也可用 GPUCTL_WEB_DIST 指定）
+open http://<gpu-host>:8600      # 输入 token 登录
+```
+
+导入历史实验（TB events + checkpoints → IMPORTED run）：
+
+```bash
+uv run gpuctl import-run ~/experiments/old-run --project legacy
+```
+
+## 受限/离线网络安装
+
+依赖只有约 50 个小 wheel（torch 不属于平台依赖，用训练机现有环境即可）。
+网络受限时在能上网的机器预下载，再拷到目标机离线安装：
+
+```bash
+# 在能上网的机器（如 Mac）上，为 Linux x86_64 + py3.12 下载
+uv export --format requirements-txt --locked --no-hashes --no-dev -o /tmp/reqs.txt
+grep -v '^-e ' /tmp/reqs.txt > /tmp/reqs-clean.txt
+uv run --python 3.12 --with pip python -m pip download -r /tmp/reqs-clean.txt hatchling editables \
+  --python-version 312 --only-binary=:all: \
+  --platform manylinux_2_28_x86_64 --platform manylinux_2_17_x86_64 \
+  --platform manylinux2014_x86_64 -d ./wheels
+rsync -az ./ ./wheels/ gpu-host:~/GPUPlane-wheels/   # 含仓库本体
+
+# 目标机（离线）
+cd ~/GPUPlane && uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python --no-index --find-links ~/GPUPlane-wheels \
+  -r ~/GPUPlane-wheels/reqs-clean.txt hatchling editables
+uv pip install --python .venv/bin/python --no-index --no-build-isolation \
+  -e ./packages/common -e ./packages/tbreader -e ./packages/sdk \
+  -e ./packages/server -e ./packages/agent -e ./packages/cli
+```
+
+## 两种部署拓扑
+
+**同机（推荐起步）**：server + agent 都跑在 GPU 机器上，笔记本浏览器/CLI 经 LAN 访问
+（`server.yaml` 设 `host: 0.0.0.0`，token 认证）。
+
+**分体**：server 跑在常开的轻量机器（甚至 Mac mini/NAS），agent 跑在各 GPU 机器，
+`agent.yaml` 的 `server_url` 指向 server 的 `ws://<ip>:8600`。agent 单向出站长连接，
+GPU 机器无需任何入站端口，断线自动重连 + spool 重放。
+
+## 训练侧 SDK（可选）
+
+```python
+from gpuctl import run
+
+run.init(project="qwen-sft", experiment="lr-2e5", config={...})   # 平台 job 内自动 attach，可省略
+run.log({"train/loss": loss.item()}, step=step)                   # 有界队列，绝不阻塞/抛错
+run.log_checkpoint(path, step=step)                               # 只登记，不搬运文件
+run.finish()
+```
+
+平台 dispatch 的 job 内零配置（env 自动注入）；平台外裸跑自动注册 `source=sdk` 的 run；
+无 server 时静默降级为本地 jsonl（`~/.gpuctl/spool/`），训练脚本行为完全不变。
+
+## 架构
+
+```
+┌────────────┐   WS (出站)   ┌──────────────┐    REST/SSE    ┌──────────┐
+│  Agent(s)  │ ───────────► │    Server    │ ◄────────────  │ CLI/Web  │
+│ monitor/   │  heartbeat   │  scheduler   │                │ (同源)   │
+│ runner/tb  │  metrics/logs│  SQLite(WAL) │ ◄──── HTTP ─── │ SDK      │
+└────────────┘              └──────────────┘                └──────────┘
+```
+
+monorepo：`packages/{common,server,agent,sdk,cli,tbreader}` + `web/` + `examples/mnist`。
+
+## 常用运维
+
+```bash
+uv run gpuctl backup             # 在线备份 SQLite 到 <data_dir>/backups/
+# 常驻运行见 deploy/systemd/（user unit + enable-linger）
+uv run gpuctl job retry <id>     # 失败任务重新排队
+uv run gpuctl job cancel <id>    # SIGTERM → 5s → SIGKILL（整进程组）
+uv run pytest                    # 测试（52 个用例）
+uv run ruff check . && uv run mypy
+```
+
+## 设计红线（贡献前必读）
+
+1. 训练代码独立性：`python train.py` 脱离平台必须始终可用。
+2. best-effort telemetry：任何上报失败只落本地缓冲，绝不向训练进程抛异常。
+3. Process runner 是一等公民，不强制 Docker/Git。
+4. GPU 调度按槽位独占，永不依据利用率判断空闲。
+5. Job ≠ Run：Job 是调度单元，Run 是训练语义单元（一次 attempt 一个 Run）。
+6. SQLite + 无消息队列；server 单 worker（内存 pub/sub 是刻意的）。
