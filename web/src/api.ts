@@ -54,6 +54,9 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 export const api = {
   get: <T>(path: string) => req<T>("GET", path),
   post: <T>(path: string, body?: unknown) => req<T>("POST", path, body),
+  patch: <T>(path: string, body?: unknown) => req<T>("PATCH", path, body),
+  put: <T>(path: string, body?: unknown) => req<T>("PUT", path, body),
+  del: <T>(path: string) => req<T>("DELETE", path),
 };
 
 /** SSE endpoints need the token as query param (EventSource can't set headers). */
@@ -119,6 +122,17 @@ export interface LogLine { stream: string; seq: number; ts: number; line: string
 export interface MetricsResp { series: Record<string, [number, number | null, number | null][]> }
 export interface NodeMetricsResp { series: Record<string, [number, number][]> }
 export interface NodeSnapshot { node_id: string; metrics: Record<string, { value: number; ts: number }> }
+export interface Project {
+  id: string; name: string; description: string; created_at: number; run_count: number;
+}
+export interface Experiment {
+  id: string; project_id: string; name: string; description: string;
+  created_at: number; run_count: number;
+}
+export interface MetricDefinition {
+  name: string; display_name: string; direction: "minimize" | "maximize";
+  scope: string; is_primary: boolean; unit: string; created_at: number;
+}
 
 // ---------------------------------------------------------------- formatting
 

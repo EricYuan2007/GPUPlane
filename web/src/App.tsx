@@ -6,6 +6,8 @@ import { Jobs } from "./pages/Jobs";
 import { JobDetail } from "./pages/JobDetail";
 import { RunDetail } from "./pages/RunDetail";
 import { Nodes } from "./pages/Nodes";
+import { Experiments } from "./pages/Experiments";
+import { ExperimentDetail } from "./pages/ExperimentDetail";
 
 function Login() {
   const [value, setValue] = useState("");
@@ -46,6 +48,7 @@ function Login() {
 const NAV = [
   { to: "/", label: "Dashboard", end: true },
   { to: "/jobs", label: "Jobs" },
+  { to: "/experiments", label: "Experiments" },
   { to: "/nodes", label: "Nodes" },
 ];
 
@@ -99,6 +102,8 @@ export default function App() {
           <Route path="/jobs" element={<Jobs />} />
           <Route path="/jobs/:id" element={<JobDetail />} />
           <Route path="/runs/:id" element={<RunDetail />} />
+          <Route path="/experiments" element={<Experiments />} />
+          <Route path="/experiments/:id" element={<ExperimentDetail />} />
           <Route path="/nodes" element={<Nodes />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
