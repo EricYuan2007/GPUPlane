@@ -330,14 +330,26 @@ async def get_run(db: Database, run_id: str) -> Run | None:
     return _run_from_row(row) if row else None
 
 
-async def list_runs(db: Database, experiment_id: str | None = None, limit: int = 100) -> list[Run]:
+async def list_runs(db: Database, experiment_id: str | None = None,
+                    project_id: str | None = None, status: str | None = None,
+                    limit: int = 100) -> list[Run]:
+    where: list[str] = []
+    params: list[Any] = []
     if experiment_id:
-        rows = await db.fetchall(
-            "SELECT * FROM runs WHERE experiment_id=? ORDER BY created_at DESC LIMIT ?",
-            (experiment_id, limit),
-        )
-    else:
-        rows = await db.fetchall("SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,))
+        where.append("experiment_id=?")
+        params.append(experiment_id)
+    if project_id:
+        where.append("project_id=?")
+        params.append(project_id)
+    if status:
+        where.append("status=?")
+        params.append(status)
+    sql = "SELECT * FROM runs"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY created_at DESC LIMIT ?"
+    params.append(limit)
+    rows = await db.fetchall(sql, tuple(params))
     return [_run_from_row(r) for r in rows]
 
 

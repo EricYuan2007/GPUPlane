@@ -558,6 +558,27 @@ def test_failed_eval_job_marks_evaluation_failed(client):
     assert client.get(f"/api/v1/evaluations/{ev['id']}", headers=WRITE).json()["status"] == "FAILED"
 
 
+def test_runs_list_project_and_status_filters(client):
+    """v0.2 web Runs page needs server-side project/status filtering."""
+    r1 = client.post("/api/v1/runs", headers=SDK,
+                     json={"name": "a", "project": "fp1"}).json()
+    r2 = client.post("/api/v1/runs", headers=SDK,
+                     json={"name": "b", "project": "fp2"}).json()
+    client.post(f"/api/v1/runs/{r2['id']}/finish", headers=SDK, json={"status": "SUCCEEDED"})
+
+    prjs = client.get("/api/v1/projects", headers=WRITE).json()
+    pid1 = next(p["id"] for p in prjs if p["name"] == "fp1")
+
+    by_project = client.get(f"/api/v1/runs?project_id={pid1}", headers=WRITE).json()
+    assert [r["id"] for r in by_project] == [r1["id"]]
+
+    finished = client.get("/api/v1/runs?status=SUCCEEDED", headers=WRITE).json()
+    assert [r["id"] for r in finished] == [r2["id"]]
+
+    running = client.get("/api/v1/runs?status=RUNNING", headers=WRITE).json()
+    assert [r["id"] for r in running] == [r1["id"]]
+
+
 def test_finalize_job_retry_classification(tmp_path):
     import asyncio
 

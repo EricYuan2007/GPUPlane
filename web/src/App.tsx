@@ -5,6 +5,8 @@ import { Dashboard } from "./pages/Dashboard";
 import { Jobs } from "./pages/Jobs";
 import { JobDetail } from "./pages/JobDetail";
 import { RunDetail } from "./pages/RunDetail";
+import { Runs } from "./pages/Runs";
+import { Compare } from "./pages/Compare";
 import { Nodes } from "./pages/Nodes";
 import { Experiments } from "./pages/Experiments";
 import { ExperimentDetail } from "./pages/ExperimentDetail";
@@ -47,6 +49,7 @@ function Login() {
 
 const NAV = [
   { to: "/", label: "Dashboard", icon: "◆", end: true },
+  { to: "/runs", label: "Runs", icon: "▤" },
   { to: "/experiments", label: "Experiments", icon: "⚗" },
   { to: "/jobs", label: "Jobs", icon: "☰" },
   { to: "/nodes", label: "Nodes", icon: "▣" },
@@ -111,9 +114,11 @@ export default function App() {
       <Shell>
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/runs" element={<Runs />} />
+          <Route path="/runs/:id" element={<RunDetail />} />
+          <Route path="/compare" element={<Compare />} />
           <Route path="/jobs" element={<Jobs />} />
           <Route path="/jobs/:id" element={<JobDetail />} />
-          <Route path="/runs/:id" element={<RunDetail />} />
           <Route path="/experiments" element={<Experiments />} />
           <Route path="/experiments/:id" element={<ExperimentDetail />} />
           <Route path="/nodes" element={<Nodes />} />

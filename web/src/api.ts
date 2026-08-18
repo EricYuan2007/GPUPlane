@@ -133,6 +133,15 @@ export interface MetricDefinition {
   name: string; display_name: string; direction: "minimize" | "maximize";
   scope: string; is_primary: boolean; unit: string; created_at: number;
 }
+export interface Evaluation {
+  id: string; checkpoint_id: string; job_id: string | null; run_id: string | null;
+  suite: string; dataset: string; dataset_version: string;
+  metrics: Record<string, number>; status: string; runtime_s: number | null; created_at: number;
+}
+export interface CheckpointRecommendation {
+  metric: string; direction: string; checkpoint_id: string; run_id: string;
+  step: number | null; value: number;
+}
 
 // ---------------------------------------------------------------- formatting
 
