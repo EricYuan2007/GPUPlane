@@ -6,7 +6,7 @@ import posixpath
 
 from fastapi import APIRouter, Depends, Query
 
-from gpuctl_common.enums import EventSeverity, EventType, JobType, MetricDirection
+from gpuctl_common.enums import EventSeverity, EventType, JobType
 from gpuctl_common.errors import NotFoundError, ValidationError
 from gpuctl_common.ids import new_id
 from gpuctl_common.models import (
@@ -20,7 +20,7 @@ from gpuctl_common.models import (
     JobSubmit,
 )
 from gpuctl_common.timeutil import now_ms
-from gpuctl_server import detector, store, summary
+from gpuctl_server import detector, semantics, store, summary
 from gpuctl_server.auth import get_ctx, require
 from gpuctl_server.ctx import AppCtx
 
@@ -69,51 +69,9 @@ async def list_run_checkpoints(run_id: str, ctx: AppCtx = Depends(get_ctx)) -> l
 
 
 async def recommend_from_evaluations(db, run_ids: list[str]) -> CheckpointRecommendation | None:
-    """Best checkpoint by the primary metric across SUCCEEDED evaluations."""
-    primary = await store.primary_metric_def(db)
-    if primary is None:
-        return None
-    best: tuple[float, Evaluation] | None = None
-    for rid in run_ids:
-        for ev in await store.list_evaluations(db, run_id=rid):
-            if ev.status != "SUCCEEDED" or primary.name not in ev.metrics:
-                continue
-            v = ev.metrics[primary.name]
-            if best is None or (v < best[0] if primary.direction == MetricDirection.MINIMIZE
-                                else v > best[0]):
-                best = (v, ev)
-    if best is None:
-        return None
-    v, ev = best
-    ckpt = await store.get_checkpoint(db, ev.checkpoint_id)
-    return CheckpointRecommendation(metric=primary.name, direction=primary.direction,
-                                    checkpoint_id=ev.checkpoint_id, run_id=ev.run_id or "",
-                                    step=ckpt.step if ckpt else None, value=v)
-
-
-async def recommend_from_run_metrics(db, run_ids: list[str]) -> CheckpointRecommendation | None:
-    """Fallback when no evaluations exist: best checkpoint by the primary metric's
-    training-run best value (the value the checkpoint was attached at)."""
-    primary = await store.primary_metric_def(db)
-    if primary is None:
-        return None
-    best: tuple[float, str, str, int | None] | None = None  # value, ckpt_id, run_id, step
-    for rid in run_ids:
-        run = await store.get_run(db, rid)
-        if not run or not run.summary:
-            continue
-        b = run.summary.best.get(primary.name)
-        if not b or b.get("checkpoint_id") is None or b.get("value") is None:
-            continue
-        v = b["value"]
-        if best is None or (v < best[0] if primary.direction == MetricDirection.MINIMIZE
-                            else v > best[0]):
-            best = (v, b["checkpoint_id"], rid, b.get("step"))
-    if best is None:
-        return None
-    v, ckpt_id, rid, step = best
-    return CheckpointRecommendation(metric=primary.name, direction=primary.direction,
-                                    checkpoint_id=ckpt_id, run_id=rid, step=step, value=v)
+    """Best checkpoint across SUCCEEDED evaluations. Kept as a thin delegate to
+    the shared semantic-layer function (design §10.3) for backward compat."""
+    return await semantics.get_best_checkpoint(db, run_ids)
 
 
 @router.get("/checkpoints:recommend", response_model=CheckpointRecommendation)
@@ -135,9 +93,7 @@ async def recommend_checkpoint(run_id: str | None = Query(None),
         if run is None:
             raise NotFoundError(f"run {run_id} not found")
         run_ids = [run_id]
-    rec = await recommend_from_evaluations(ctx.db, run_ids)
-    if rec is None:
-        rec = await recommend_from_run_metrics(ctx.db, run_ids)
+    rec = await semantics.get_best_checkpoint(ctx.db, run_ids)
     if rec is None:
         raise NotFoundError("no checkpoints with the primary metric found "
                             "(set a metric_definitions.is_primary and evaluate or train)")

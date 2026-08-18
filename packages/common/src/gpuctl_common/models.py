@@ -381,6 +381,81 @@ class CheckpointRecommendation(BaseModel):
     value: float
 
 
+# ---------------------------------------------------------------- v0.3 semantic layer
+# Design §10.3: pure rules/statistics (no LLM). REST (/runs/compare etc.) and
+# MCP (diagnose_run etc.) are both thin exposure layers over these functions.
+# Every result carries `next_actions` to steer the calling agent without polling.
+
+
+class NextAction(BaseModel):
+    """A suggested follow-up tool call. Tool name matches the MCP tool (or REST
+    endpoint minus the slash); args are the suggested parameters."""
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    reason: str = ""
+
+
+class RunDiagnosis(BaseModel):
+    run_id: str
+    name: str
+    status: str
+    progress: dict[str, Any] = Field(default_factory=dict)   # step/max_steps/epoch/percent
+    primary_metric: str | None = None
+    convergence: dict[str, Any] = Field(default_factory=dict)  # trend/latest/best/best_step/improving/stalled
+    anomalies: list[dict[str, Any]] = Field(default_factory=list)  # [{type,severity,message,step,ts}]
+    health_warnings: list[dict[str, Any]] = Field(default_factory=list)
+    next_actions: list[NextAction] = Field(default_factory=list)
+
+
+class RunComparisonEntry(BaseModel):
+    run_id: str
+    name: str
+    status: str
+    progress: dict[str, Any] = Field(default_factory=dict)
+    primary_metric: str | None = None
+    best: float | None = None
+    latest: float | None = None
+    trend: str | None = None
+    is_best: bool = False
+
+
+class RunComparison(BaseModel):
+    metric: str | None = None
+    direction: str = "minimize"
+    runs: list[RunComparisonEntry] = Field(default_factory=list)
+    best_run_id: str | None = None
+    next_actions: list[NextAction] = Field(default_factory=list)
+
+
+class CheckpointComparisonEntry(BaseModel):
+    checkpoint_id: str
+    run_id: str
+    step: int | None = None
+    path: str
+    primary_value: float | None = None
+    evaluations: list[dict[str, Any]] = Field(default_factory=list)
+    is_best: bool = False
+
+
+class CheckpointComparison(BaseModel):
+    metric: str | None = None
+    direction: str = "minimize"
+    checkpoints: list[CheckpointComparisonEntry] = Field(default_factory=list)
+    best_checkpoint_id: str | None = None
+    next_actions: list[NextAction] = Field(default_factory=list)
+
+
+class FailureExplanation(BaseModel):
+    run_id: str | None = None
+    job_id: str | None = None
+    status: str | None = None
+    exit_code: int | None = None
+    likely_cause: str
+    evidence: list[str] = Field(default_factory=list)
+    suggested_fixes: list[str] = Field(default_factory=list)
+    next_actions: list[NextAction] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------- config file shapes
 
 

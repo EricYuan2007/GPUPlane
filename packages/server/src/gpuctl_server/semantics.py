@@ -1,0 +1,409 @@
+"""Semantic layer: rules+statistics functions that compress a run's raw data into
+conclusions an agent (or human) can act on directly.
+
+Design §10.3: ALL of diagnose_run / compare_runs / compare_checkpoints /
+get_best_checkpoint / explain_failure are plain Python functions here. REST and
+MCP are thin exposure layers. No LLM — results are reproducible, free, offline.
+
+Every function returns structured JSON with a `next_actions` field guiding the
+caller to the right next tool call (design §11.2 line 563), so an agent can
+walk the experiment loop without blind polling.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from gpuctl_common.enums import EventType, MetricDirection
+from gpuctl_common.models import (
+    CheckpointComparison,
+    CheckpointComparisonEntry,
+    CheckpointRecommendation,
+    Evaluation,
+    FailureExplanation,
+    Job,
+    NextAction,
+    Run,
+    RunComparison,
+    RunComparisonEntry,
+    RunDiagnosis,
+)
+from gpuctl_server import store
+from gpuctl_server.db import Database
+
+# Anomaly event types surfaced in diagnoses (EventDetector §10.1 already classified these)
+ANOMALY_TYPES = {
+    EventType.LOSS_NAN, EventType.LOSS_SPIKE, EventType.OVERFITTING_SUSPECTED,
+    EventType.OOM, EventType.GPU_UNDERUTILIZED, EventType.DISK_LOW,
+    EventType.AGENT_DISCONNECTED, EventType.JOB_LOST,
+}
+
+# How many recent metric points to inspect for convergence/stall checks
+CONV_WINDOW = 30
+# A run is "stalled" if the primary metric hasn't improved (moved at least this
+# fraction of its scale) over the last CONV_WINDOW points — heuristic, not a claim
+STALL_REL_EPS = 0.01
+
+# Known log-line patterns -> likely cause for explain_failure
+_LOG_PATTERNS: list[tuple[str, str, str]] = [
+    ("CUDA out of memory", "OOM",
+     "Reduce batch size, enable gradient checkpointing/accumulation, or free GPU memory"),
+    ("RuntimeError: NCCL", "NCCL collective error",
+     "Check multi-GPU connectivity (nvidia-smi/nvtop), set NCCL_DEBUG=INFO, verify ib/transport"),
+    ("Address already in use", "port conflict",
+     "Free the port (e.g. torchrun --master_port) or pick another"),
+    ("No such file or directory", "missing file/path",
+     "Verify working_dir and that input files exist on the agent host"),
+    ("ModuleNotFoundError", "missing dependency",
+     "Install the missing package in the agent's environment"),
+    ("KeyError", "config/key error",
+     "Check the config key referenced in the traceback"),
+    ("AssertionError", "assertion failed",
+     "Inspect the assertion in the traceback — usually a config/data shape mismatch"),
+    ("KeyboardInterrupt", "cancelled by user", "No fix needed — the run was interrupted"),
+]
+
+
+def _finite(v: float | None) -> bool:
+    return v is not None and math.isfinite(v)
+
+
+def _better(direction: MetricDirection, a: float | None, b: float | None) -> bool:
+    """Is `a` better than `b` under the given optimization direction? None is
+    never better than anything; anything (finite) is better than None."""
+    if a is None:
+        return False
+    if b is None:
+        return True
+    return a < b if direction == MetricDirection.MINIMIZE else a > b
+
+
+async def _primary(db: Database, metric: str | None) -> tuple[Any | None, str | None]:
+    """Resolve the effective primary metric definition: explicit override, else the
+    registered is_primary metric. Returns (def, name) or (None, None)."""
+    if metric:
+        for d in await store.list_metric_defs(db):
+            if d.name == metric:
+                return d, d.name
+        return None, metric  # name known but no def registered yet
+    p = await store.primary_metric_def(db)
+    return p, (p.name if p else None)
+
+
+async def diagnose_run(db: Database, run_id: str) -> RunDiagnosis | None:
+    """Compress a run into semantic conclusions: progress, convergence of the
+    primary metric, anomalies, health warnings, and next actions."""
+    run = await store.get_run(db, run_id)
+    if run is None:
+        return None
+    s = run.summary
+    primary_def, primary_name = await _primary(db, None)
+    direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
+
+    convergence: dict[str, Any] = {}
+    if primary_name and s:
+        convergence["trend"] = s.trend.get(primary_name)
+        convergence["latest"] = s.latest.get(primary_name)
+        best = s.best.get(primary_name)
+        convergence["best"] = best.get("value") if best else None
+        convergence["best_step"] = best.get("step") if best else None
+        convergence["improving"] = _is_improving(db_run=run, metric=primary_name,
+                                                 direction=direction)
+        convergence["stalled"] = _is_stalled(db, run, primary_name)
+
+    anomalies = [
+        {"type": e.type.value, "severity": e.severity.value, "message": e.message,
+         "step": e.step, "ts": e.ts}
+        for e in await store.list_events(db, run_id=run_id, limit=100)
+        if e.type in ANOMALY_TYPES
+    ]
+
+    next_actions: list[NextAction] = []
+    if primary_name:
+        next_actions.append(NextAction(
+            tool="get_best_checkpoint", args={"run_id": run_id, "metric": primary_name},
+            reason="retrieve the recommended checkpoint for this run"))
+    next_actions.append(NextAction(
+        tool="compare_runs", args={"ids": [run_id]},
+        reason="see how this run ranks against siblings"))
+    if s and s.status == "RUNNING" and convergence.get("stalled"):
+        next_actions.append(NextAction(
+            tool="compare_checkpoints",
+            args={"ids": [c.id for c in await store.list_checkpoints(db, run_id)]},
+            reason="primary metric has stalled — compare existing checkpoints"))
+    if any(a["type"] == EventType.OOM.value for a in anomalies):
+        next_actions.append(NextAction(
+            tool="explain_failure", args={"run_id": run_id},
+            reason="OOM detected — get a structured failure explanation"))
+
+    return RunDiagnosis(
+        run_id=run_id, name=run.name, status=s.status if s else run.status,
+        progress=s.progress if s else {}, primary_metric=primary_name,
+        convergence=convergence, anomalies=anomalies,
+        health_warnings=s.health.get("warnings", []) if s else [],
+        next_actions=next_actions,
+    )
+
+
+def _is_improving(db_run: Run, metric: str, direction: MetricDirection) -> bool | None:
+    """Has the primary metric moved in the desired direction lately? Uses the
+    summary trend (computed by summary.py from a rolling window)."""
+    s = db_run.summary
+    if not s or metric not in s.trend:
+        return None
+    trend = s.trend[metric]
+    if trend == "stable":
+        return False
+    if direction == MetricDirection.MINIMIZE:
+        return trend == "decreasing"
+    return trend == "increasing"
+
+
+def _is_stalled(db: Database, run: Run, metric: str) -> bool:
+    """Heuristic: True if the primary metric has a best but the latest value is
+    no better than the best (relative eps) — i.e. not progressing past the best."""
+    s = run.summary
+    if not s or metric not in s.best or metric not in s.latest:
+        return False
+    best = s.best[metric].get("value")
+    latest = s.latest.get(metric)
+    if not _finite(best) or not _finite(latest):
+        return False
+    # _finite ensured both are present and finite; make it visible to the type checker
+    assert isinstance(best, (int, float)) and isinstance(latest, (int, float))
+    # stall = latest is not better than best (within eps): no new improvement
+    return abs(latest - best) <= STALL_REL_EPS * max(abs(best), 1e-12)
+
+
+async def compare_runs(db: Database, ids: list[str], metric: str | None = None) -> RunComparison:
+    """Side-by-side semantic comparison of runs. Picks a best run by the primary
+    metric's best value (direction-aware). Returns next_actions."""
+    primary_def, primary_name = await _primary(db, metric)
+    direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
+
+    runs = [r for r in [await store.get_run(db, rid) for rid in ids] if r is not None]
+    entries: list[RunComparisonEntry] = []
+    best_run: str | None = None
+    best_val: float | None = None
+    for r in runs:
+        s = r.summary
+        best: dict[str, Any] | None = None
+        latest: float | None = None
+        trend: str | None = None
+        if s and primary_name:
+            best = s.best.get(primary_name)
+            latest = s.latest.get(primary_name)
+            trend = s.trend.get(primary_name)
+        val = best.get("value") if best else None
+        if _finite(val) and (best_val is None or _better(direction, val, best_val)):
+            best_val, best_run = val, r.id
+        entries.append(RunComparisonEntry(
+            run_id=r.id, name=r.name, status=s.status if s else r.status,
+            progress=s.progress if s else {}, primary_metric=primary_name,
+            best=val, latest=latest, trend=trend,
+        ))
+
+    for ent in entries:
+        ent.is_best = (ent.run_id == best_run)
+
+    next_actions: list[NextAction] = [NextAction(
+        tool="get_best_checkpoint", args={"metric": primary_name} if primary_name else {},
+        reason="retrieve the best checkpoint across these runs")]
+    if best_run:
+        next_actions.append(NextAction(
+            tool="diagnose_run", args={"run_id": best_run},
+            reason="drill into the best-performing run"))
+
+    return RunComparison(metric=primary_name, direction=direction.value,
+                         runs=entries, best_run_id=best_run, next_actions=next_actions)
+
+
+async def compare_checkpoints(db: Database, ids: list[str],
+                              metric: str | None = None) -> CheckpointComparison:
+    """Compare checkpoints by their evaluations' primary metric. Picks a best
+    checkpoint (direction-aware). Checkpoints without evaluations have value None."""
+    primary_def, primary_name = await _primary(db, metric)
+    direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
+
+    ckpts = [c for c in [await store.get_checkpoint(db, cid) for cid in ids] if c is not None]
+    entries: list[CheckpointComparisonEntry] = []
+    best_ckpt: str | None = None
+    best_val: float | None = None
+    for c in ckpts:
+        evals = await store.list_evaluations(db, checkpoint_id=c.id)
+        eval_rows: list[dict[str, Any]] = []
+        val: float | None = None
+        for e in evals:
+            ev_val = e.metrics.get(primary_name) if primary_name else None
+            if primary_name and _finite(ev_val) and e.status == "SUCCEEDED" \
+                    and (val is None or _better(direction, ev_val, val)):
+                val = ev_val
+            eval_rows.append({"eval_id": e.id, "suite": e.suite, "status": e.status,
+                              "value": ev_val})
+        if _finite(val) and (best_val is None or _better(direction, val, best_val)):
+            best_val, best_ckpt = val, c.id
+        entries.append(CheckpointComparisonEntry(
+            checkpoint_id=c.id, run_id=c.run_id, step=c.step, path=c.path,
+            primary_value=val, evaluations=eval_rows, is_best=False))
+
+    for ent in entries:
+        ent.is_best = (ent.checkpoint_id == best_ckpt)
+
+    next_actions: list[NextAction] = []
+    if best_ckpt:
+        next_actions.append(NextAction(
+            tool="evaluate_checkpoint", args={"checkpoint_id": best_ckpt},
+            reason="the best checkpoint is confirmed; (re)evaluate if you need a stronger suite"))
+    # suggest evaluating the worst-evaluated checkpoint for contrast
+    unevaluated = [e.checkpoint_id for e in entries if not e.evaluations]
+    if unevaluated:
+        next_actions.append(NextAction(
+            tool="evaluate_checkpoint", args={"checkpoint_id": unevaluated[0]},
+            reason="a checkpoint has no evaluations — evaluate it for a fair comparison"))
+
+    return CheckpointComparison(metric=primary_name, direction=direction.value,
+                                checkpoints=entries, best_checkpoint_id=best_ckpt,
+                                next_actions=next_actions)
+
+
+async def get_best_checkpoint(
+    db: Database, run_ids: list[str], metric: str | None = None,
+) -> CheckpointRecommendation | None:
+    """Best checkpoint by the primary metric. Prefers SUCCEEDED evaluations; falls
+    back to training-run best metrics (the checkpoint registered at that best step).
+    Pure function — callers (REST /checkpoints:recommend, MCP get_best_checkpoint)
+    wrap it with HTTP/error concerns."""
+    primary_def, primary_name = await _primary(db, metric)
+    if primary_def is None or primary_name is None:
+        return None
+    direction = primary_def.direction
+
+    # 1. evaluation results
+    best: tuple[float, Evaluation] | None = None
+    for rid in run_ids:
+        for ev in await store.list_evaluations(db, run_id=rid):
+            if ev.status != "SUCCEEDED" or primary_name not in ev.metrics:
+                continue
+            v = ev.metrics[primary_name]
+            if best is None or _better(direction, v, best[0]):
+                best = (v, ev)
+    if best is not None:
+        v, ev = best
+        ckpt = await store.get_checkpoint(db, ev.checkpoint_id)
+        return CheckpointRecommendation(metric=primary_name, direction=direction,
+                                        checkpoint_id=ev.checkpoint_id,
+                                        run_id=ev.run_id or "",
+                                        step=ckpt.step if ckpt else None, value=v)
+
+    # 2. fallback: training-run best metric value (must have a checkpoint at that step)
+    best_fb: tuple[float, str, str, int | None] | None = None
+    for rid in run_ids:
+        run = await store.get_run(db, rid)
+        if not run or not run.summary:
+            continue
+        b = run.summary.best.get(primary_name)
+        if not b or b.get("checkpoint_id") is None or not _finite(b.get("value")):
+            continue
+        v = b["value"]
+        if best_fb is None or _better(direction, v, best_fb[0]):
+            best_fb = (v, b["checkpoint_id"], rid, b.get("step"))
+    if best_fb is None:
+        return None
+    v, ckpt_id, rid, step = best_fb
+    return CheckpointRecommendation(metric=primary_name, direction=direction,
+                                    checkpoint_id=ckpt_id, run_id=rid, step=step, value=v)
+
+
+async def explain_failure(db: Database, *, run_id: str | None = None,
+                          job_id: str | None = None) -> FailureExplanation | None:
+    """Rules-based failure diagnosis: synthesize exit code, failure_reason,
+    classified events (OOM/NaN/disconnect) and log-line patterns into a
+    structured `likely_cause` + `suggested_fixes`. The EventDetector already
+    did the hard classification; this function assembles a coherent story."""
+    run: Run | None = None
+    job: Job | None = None
+    if run_id:
+        run = await store.get_run(db, run_id)
+    if job_id:
+        job = await store.get_job(db, job_id)
+    if run is None and job is None:
+        return None
+    # resolve the run id: prefer the explicit run_id, else the run we loaded,
+    # else look up the run produced by this job (Job has no run_id field)
+    rid: str | None = run_id or (run.id if run else None)
+    if rid is None and job is not None:
+        jr = await store.get_run_by_job(db, job.id)
+        rid = jr.id if jr else None
+    if rid is not None and run is None:
+        run = await store.get_run(db, rid)
+    if job is None and run and run.job_id:
+        job = await store.get_job(db, run.job_id)
+
+    evidence: list[str] = []
+    fixes: list[str] = []
+    cause = "unknown"
+    events = await store.list_events(db, run_id=rid, limit=200) if rid else []
+    anomalies = [e for e in events if e.type in ANOMALY_TYPES]
+
+    # 1. event-classified causes (highest confidence — EventDetector already saw the curve)
+    oom = next((e for e in anomalies if e.type == EventType.OOM), None)
+    nan = next((e for e in anomalies if e.type == EventType.LOSS_NAN), None)
+    lost = next((e for e in anomalies if e.type == EventType.JOB_LOST
+                 or e.type == EventType.AGENT_DISCONNECTED), None)
+    if oom:
+        cause, _ = "OOM (out of memory)", None
+        evidence.append(f"event {oom.type.value}: {oom.message}")
+        fixes.append("reduce batch size / enable gradient checkpointing or accumulation "
+                     "/ free GPU memory before retry")
+    elif nan:
+        cause = "non-finite loss (NaN/Inf)"
+        evidence.append(f"event {nan.type.value}: {nan.message}")
+        fixes.append("lower learning rate, check for numerical instability (amp, loss scaling), "
+                     "validate input data for inf/nan")
+    elif lost:
+        cause = "agent or job lost (disconnected from control plane)"
+        evidence.append(f"event {lost.type.value}: {lost.message}")
+        fixes.append("check the agent host is up and the agent service is running, then retry")
+
+    # 2. log-line pattern match (next confidence)
+    if job and not fixes:
+        lines = await store.tail_logs(db, job.id, stream="combined", tail=400)
+        text = "\n".join(r["line"] for r in lines)
+        for pat, label, fix in _LOG_PATTERNS:
+            if pat.lower() in text.lower():
+                cause = label
+                evidence.append(f"log matched: {pat!r}")
+                fixes.append(fix)
+                break
+
+    # 3. exit code / failure_reason (fallback signals)
+    if job and job.exit_code is not None:
+        evidence.append(f"exit_code={job.exit_code}")
+        if cause == "unknown":
+            cause = f"process exited with code {job.exit_code}"
+    if job and job.failure_reason:
+        evidence.append(f"failure_reason: {job.failure_reason}")
+        if cause == "unknown":
+            cause = job.failure_reason
+
+    next_actions: list[NextAction] = []
+    if job and job.status.value in ("FAILED", "CANCELLED", "LOST"):
+        next_actions.append(NextAction(
+            tool="retry_job", args={"job_id": job.id},
+            reason="retry the failed job once the cause is addressed"))
+    if rid:
+        next_actions.append(NextAction(
+            tool="diagnose_run", args={"run_id": rid},
+            reason="full run diagnosis (convergence + anomaly timeline)"))
+        next_actions.append(NextAction(
+            tool="compare_runs", args={"ids": [rid]},
+            reason="compare against sibling runs to confirm the cause is specific"))
+
+    return FailureExplanation(
+        run_id=rid, job_id=job.id if job else None,
+        status=job.status.value if job else (run.status if run else None),
+        exit_code=job.exit_code if job else None,
+        likely_cause=cause, evidence=evidence, suggested_fixes=fixes,
+        next_actions=next_actions,
+    )

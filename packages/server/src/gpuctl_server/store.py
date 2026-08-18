@@ -330,6 +330,13 @@ async def get_run(db: Database, run_id: str) -> Run | None:
     return _run_from_row(row) if row else None
 
 
+async def get_run_by_job(db: Database, job_id: str) -> Run | None:
+    """The run produced by a training job (if any). One job -> at most one run."""
+    row = await db.fetchone("SELECT * FROM runs WHERE job_id=? ORDER BY created_at DESC LIMIT 1",
+                            (job_id,))
+    return _run_from_row(row) if row else None
+
+
 async def list_runs(db: Database, experiment_id: str | None = None,
                     project_id: str | None = None, status: str | None = None,
                     limit: int = 100) -> list[Run]:

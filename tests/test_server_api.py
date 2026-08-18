@@ -579,6 +579,128 @@ def test_runs_list_project_and_status_filters(client):
     assert [r["id"] for r in running] == [r1["id"]]
 
 
+def _seed_semantic_run(client, name, acc_points, *, primary="acc"):
+    """Helper: create a run, register the primary metric, ingest metric points
+    (which updates the run summary), and return the run id."""
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": name, "project": "sp"}).json()["id"]
+    client.put(f"/api/v1/metric-definitions/{primary}", headers=WRITE,
+               json={"name": primary, "direction": "maximize", "is_primary": True})
+    pts = [{"name": primary, "ts": 1000 + i, "value": v, "step": i} for i, v in enumerate(acc_points)]
+    client.post(f"/api/v1/runs/{rid}/metrics:batch", headers=SDK,
+                json={"run_id": rid, "seq": 1, "points": pts})
+    return rid
+
+
+def test_semantic_endpoints_diagnose_compare_best(client):
+    """v0.3 semantic layer: diagnose_run / compare_runs / compare_checkpoints /
+    get_best_checkpoint (via :recommend) return structured JSON + next_actions."""
+    import asyncio
+
+    from gpuctl_common.models import ServerConfig, TokenEntry
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.gateway import _attach_eval_result
+    from gpuctl_server.pubsub import PubSub
+
+    # two runs: r2 reaches a higher acc (0.91) than r1 (0.80)
+    r1 = _seed_semantic_run(client, "run-a", [0.10, 0.30, 0.50, 0.80])
+    r2 = _seed_semantic_run(client, "run-b", [0.20, 0.40, 0.60, 0.91])
+
+    # checkpoints + evaluations on each (acc maximize)
+    def ckpt(rid, step):
+        return client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                           json={"path": f"/tmp/{rid}-{step}", "step": step}).json()
+    c1 = ckpt(r1, 3)
+    c2 = ckpt(r2, 3)
+    e1 = client.post(f"/api/v1/checkpoints/{c1['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+    e2 = client.post(f"/api/v1/checkpoints/{c2['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+
+    async def attach(eval_id, metrics):
+        ev = client.get(f"/api/v1/evaluations/{eval_id}", headers=WRITE).json()
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        await _attach_eval_result(ctx, ev["job_id"], {"metrics": metrics, "runtime_s": 1.0})
+    asyncio.run(attach(e1["id"], {"acc": 0.80}))
+    asyncio.run(attach(e2["id"], {"acc": 0.91}))
+
+    # diagnose_run: structured convergence + next_actions
+    d = client.get(f"/api/v1/runs/{r2}/diagnosis", headers=WRITE).json()
+    assert d["run_id"] == r2 and d["primary_metric"] == "acc"
+    assert d["convergence"]["best"] == 0.91
+    assert any(a["tool"] == "get_best_checkpoint" for a in d["next_actions"])
+
+    # compare_runs: picks the higher-acc run as best
+    cmp = client.get(f"/api/v1/runs/compare?ids={r1},{r2}", headers=WRITE).json()
+    assert cmp["metric"] == "acc" and cmp["direction"] == "maximize"
+    assert cmp["best_run_id"] == r2
+    best_entry = next(e for e in cmp["runs"] if e["is_best"])
+    assert best_entry["run_id"] == r2 and best_entry["best"] == 0.91
+
+    # compare_checkpoints: picks c2 (acc 0.91 > 0.80)
+    cc = client.get(f"/api/v1/checkpoints/compare?ids={c1['id']},{c2['id']}", headers=WRITE).json()
+    assert cc["best_checkpoint_id"] == c2["id"]
+    best_ckpt = next(e for e in cc["checkpoints"] if e["is_best"])
+    assert best_ckpt["primary_value"] == 0.91
+
+    # get_best_checkpoint via existing :recommend (refactored to shared fn) still works
+    rec = client.get(f"/api/v1/checkpoints:recommend?run_id={r2}", headers=WRITE).json()
+    assert rec["checkpoint_id"] == c2["id"] and rec["value"] == 0.91
+
+    # 404 when run missing
+    assert client.get("/api/v1/runs/run_nope/diagnosis", headers=WRITE).status_code == 404
+
+
+def test_semantic_explain_failure(client):
+    """explain_failure: an OOM event + matching log line -> structured cause."""
+    import asyncio
+
+    from gpuctl_common.enums import EventSeverity, EventType, JobStatus
+    from gpuctl_common.models import Event, ServerConfig, TokenEntry
+    from gpuctl_server import detector, store
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.pubsub import PubSub
+
+    # a job that fails with an OOM log line
+    job = client.post("/api/v1/jobs", headers=WRITE,
+                      json={"name": "boom", "command": ["python", "train.py"],
+                            "working_dir": "/tmp", "resources": {"gpu": 1}}).json()
+    rid = client.post("/api/v1/runs", headers=SDK,
+                      json={"name": "boom-run", "project": "fp1"}).json()["id"]
+
+    async def seed():
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        db = ctx.db
+        # link the run to the job (RunCreateRequest has no job_id field — the
+        # scheduler normally sets it; replicate that link for the test)
+        await db.execute("UPDATE runs SET job_id=? WHERE id=?", (job["id"], rid))
+        # mark the job failed with an exit code + reason
+        await store.update_job_status(db, job["id"], JobStatus.FAILED,
+                                      exit_code=1, failure_reason="oom",
+                                      finished_at=1_000_000)
+        # a log line the pattern matcher should catch
+        await store.append_logs_once(db, job["id"], "stderr", 0,
+                                     ["Traceback...", "RuntimeError: CUDA out of memory"])
+        # the EventDetector-classified OOM event
+        await detector.emit(db, ctx.bus, Event(
+            type=EventType.OOM, severity=EventSeverity.CRITICAL, run_id=rid,
+            job_id=job["id"], message="CUDA out of memory"))
+    asyncio.run(seed())
+
+    # mark the run failed so the retry next_action fires
+    client.post(f"/api/v1/runs/{rid}/finish", headers=SDK, json={"status": "FAILED"})
+
+    e = client.get(f"/api/v1/runs/{rid}/failure", headers=WRITE).json()
+    assert "OOM" in e["likely_cause"]
+    assert any("batch size" in f.lower() for f in e["suggested_fixes"])
+    assert any(a["tool"] == "retry_job" for a in e["next_actions"])
+    assert any("exit_code=1" in ev for ev in e["evidence"])
+
+
+
 def test_finalize_job_retry_classification(tmp_path):
     import asyncio
 

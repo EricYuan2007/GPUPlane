@@ -22,7 +22,7 @@ from gpuctl_server.db import Database
 from gpuctl_server.gateway import agent_ws_endpoint
 from gpuctl_server.pubsub import PubSub
 from gpuctl_server.rollup import RollupWorker
-from gpuctl_server.routes import checkpoints, events, jobs, misc, nodes, projects, runs
+from gpuctl_server.routes import checkpoints, events, jobs, misc, nodes, projects, runs, semantics
 from gpuctl_server.scheduler import Scheduler
 
 log = logging.getLogger("gpuctl.server")
@@ -84,6 +84,9 @@ def create_app(cfg: ServerConfig) -> FastAPI:
             message=str(exc.detail) if exc.detail else "http error")).model_dump(mode="json"))
 
     app.include_router(misc.router, prefix="/api/v1")
+    # semantics must be included before runs/checkpoints so its literal routes
+    # (/runs/compare, /checkpoints/compare) win over /runs/{id} / /checkpoints/{id}
+    app.include_router(semantics.router, prefix="/api/v1")
     app.include_router(nodes.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
     app.include_router(runs.router, prefix="/api/v1")
