@@ -14,11 +14,27 @@ from typing import Annotated
 
 from fastmcp import FastMCP
 
+from gpuctl_common.models import NextAction, TaskHandle
+
 from .client import ServerClient
 
+# poll cadence suggested to agents for GPU jobs (design §11.2: 5–30s)
+_GPU_POLL_MS = 15_000
+_TASK_TTL_MS = 86_400_000  # 24h — state lives in the server's SQLite, not here
 
-def build_mcp(client: ServerClient) -> FastMCP:
+
+class WriteScopeError(PermissionError):
+    """Raised when a write tool is called with a read-only token."""
+
+
+def build_mcp(client: ServerClient, *, can_write: bool = True) -> FastMCP:
     mcp = FastMCP("gpuctl", version="0.1.0")
+
+    def require_write() -> None:
+        if not can_write:
+            raise WriteScopeError(
+                "this control tool requires a write-scope token; the adapter's "
+                "GPUCTL_MCP_TOKEN has read scope only (observe/semantic tools work).")
 
     # ============================================================ observe (read)
 
@@ -152,5 +168,113 @@ def build_mcp(client: ServerClient) -> FastMCP:
         likely_cause + suggested_fixes + next_actions. Use when a run FAILED."""
         return await client.explain_failure(run_id)
 
-    # write tools land in Batch 3
+    # ============================================================ control (write)
+    # Long-running ops return an application-layer TaskHandle (design §11.2):
+    # submit/evaluate/cancel never block tools/call; the agent polls get_job /
+    # get_run_summary. taskId == job_id — state lives in the server's SQLite.
+
+    @mcp.tool
+    async def submit_job(
+        command: Annotated[list[str], "argv, e.g. ['python','train.py','--epochs','10']"],
+        working_dir: Annotated[str, "absolute path on the agent host"] = "",
+        name: Annotated[str, "human-readable job name"] = "",
+        gpus: Annotated[int, "number of GPUs to reserve (0 = cpu-only)"] = 1,
+        cpu_only: Annotated[bool, "run without a GPU"] = False,
+        priority: Annotated[int, "scheduling priority (higher = sooner)"] = 100,
+        project: Annotated[str, "project name to group under"] = "",
+        experiment: Annotated[str, "experiment name to group under"] = "",
+        env: Annotated[dict[str, str] | None, "environment variables"] = None,
+        watch_dirs: Annotated[list[str] | None, "dirs to watch for checkpoints"] = None,
+    ) -> TaskHandle:
+        """Submit a TRAIN job to the scheduler. Returns immediately with a task
+        handle — poll get_job(job_id) for status and get_run_summary(run_id) once a
+        run exists. Requires a write-scope token."""
+        require_write()
+        body: dict = {
+            "name": name, "command": command, "working_dir": working_dir,
+            "type": "TRAIN", "runner": "process",
+            "resources": {"gpu": 0 if cpu_only else gpus, "cpu_only": cpu_only},
+            "priority": priority, "env": env or {}, "tags": {},
+        }
+        if project:
+            body["project"] = project
+        if experiment:
+            body["experiment"] = experiment
+        if watch_dirs:
+            body["watch_dirs"] = watch_dirs
+        job = await client.submit_job(body)
+        return TaskHandle(
+            taskId=job["id"], job_id=job["id"], state="working", status=job.get("status"),
+            pollIntervalMs=_GPU_POLL_MS, ttlMs=_TASK_TTL_MS,
+            next_actions=[
+                NextAction(tool="get_job", args={"job_id": job["id"]},
+                           reason="poll the job until a run is created"),
+                NextAction(tool="get_run_summary", args={"run_id": "<run_id>"},
+                           reason="once the run exists, get its semantic summary"),
+                NextAction(tool="diagnose_run", args={"run_id": "<run_id>"},
+                           reason="deep-dive if the run looks unhealthy"),
+            ])
+
+    @mcp.tool
+    async def evaluate_checkpoint(
+        checkpoint_id: Annotated[str, "checkpoint id (ckpt_…)"],
+        command: Annotated[list[str], "eval argv, e.g. ['python','eval.py']"],
+        suite: Annotated[str, "evaluation suite name"] = "",
+        dataset: Annotated[str, "dataset name"] = "",
+    ) -> TaskHandle:
+        """Queue an EVALUATE job for a checkpoint. The job inherits the training
+        job's working_dir/resources; the checkpoint path is passed as
+        GPUCTL_EVAL_CHECKPOINT env. Returns a task handle — poll get_job. The
+        evaluation result lands on the checkpoint (see compare_checkpoints /
+        get_best_checkpoint). Requires a write-scope token."""
+        require_write()
+        body = {"command": command, "suite": suite, "dataset": dataset}
+        ev = await client.evaluate_checkpoint(checkpoint_id, body)
+        job_id = ev.get("job_id")
+        next_actions = [NextAction(tool="get_job", args={"job_id": job_id},
+                                   reason="poll the eval job")]
+        if job_id:
+            next_actions.append(NextAction(
+                tool="compare_checkpoints", args={"ids": [checkpoint_id]},
+                reason="see this checkpoint's evaluations once the job finishes"))
+        return TaskHandle(taskId=job_id or checkpoint_id, job_id=job_id,
+                          state="working", pollIntervalMs=_GPU_POLL_MS,
+                          ttlMs=_TASK_TTL_MS, next_actions=next_actions)
+
+    @mcp.tool
+    async def cancel_job(
+        job_id: Annotated[str, "job id to cancel"],
+        confirm: Annotated[bool, "must be True — cancellation is a dangerous op"] = False,
+    ) -> TaskHandle:
+        """Cancel a running/queued job. Set confirm=True to proceed (application-
+        layer analog of the MCP input_required confirmation flow — design §11.2).
+        Returns a task handle; poll get_job until status is CANCELLED. Write scope."""
+        require_write()
+        if not confirm:
+            raise WriteScopeError(
+                "cancel_job requires confirm=True (dangerous op — re-issue with "
+                "confirm=True after the user has agreed to cancel the run).")
+        job = await client.cancel_job(job_id)
+        state = "cancelled" if job.get("status") == "CANCELLED" else "working"
+        return TaskHandle(taskId=job_id, job_id=job_id, state=state,
+                          status=job.get("status"), pollIntervalMs=_GPU_POLL_MS,
+                          ttlMs=_TASK_TTL_MS,
+                          next_actions=[NextAction(
+                              tool="get_job", args={"job_id": job_id},
+                              reason="confirm the job reached CANCELLED")])
+
+    @mcp.tool
+    async def retry_job(job_id: Annotated[str, "job id to retry (must be terminal)"]) -> TaskHandle:
+        """Re-queue a terminal job (FAILED/CANCELLED/SUCCEEDED/LOST) as QUEUED.
+        The job id is reused (same id, new attempt). Returns a task handle; poll
+        get_job. Requires a write-scope token."""
+        require_write()
+        job = await client.retry_job(job_id)
+        return TaskHandle(taskId=job_id, job_id=job_id, state="working",
+                          status=job.get("status"), pollIntervalMs=_GPU_POLL_MS,
+                          ttlMs=_TASK_TTL_MS,
+                          next_actions=[NextAction(
+                              tool="get_job", args={"job_id": job_id},
+                              reason="poll the requeued job's new attempt")])
+
     return mcp

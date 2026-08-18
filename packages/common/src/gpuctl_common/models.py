@@ -456,6 +456,23 @@ class FailureExplanation(BaseModel):
     next_actions: list[NextAction] = Field(default_factory=list)
 
 
+class TaskHandle(BaseModel):
+    """Application-layer MCP task handle for long-running ops (design §11.2).
+
+    fastmcp 3.4 has no native Tasks extension, so submit_job/evaluate_checkpoint/
+    cancel_job return this JSON immediately — the agent polls get_job /
+    get_run_summary for progress. State aligns with the MCP Tasks state machine
+    (working / completed / failed / cancelled). taskId == job_id (state lives in
+    the server's SQLite, not the MCP process)."""
+    taskId: str
+    job_id: str | None = None
+    state: str = "working"            # working | completed | failed | cancelled
+    status: str | None = None          # current JobStatus snapshot
+    ttlMs: int = 86_400_000            # 24h
+    pollIntervalMs: int = 15_000       # GPU jobs: poll 5–30s (spec §11.2)
+    next_actions: list[NextAction] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------- config file shapes
 
 

@@ -18,15 +18,15 @@ def _client(handler) -> ServerClient:
     return ServerClient("http://test", "t-write", transport=transport)
 
 
-def _call(mcp, name: str, **args):
+def _call(mcp, tool_name: str, **args):
     """Invoke a registered tool by name with kwargs; return its dict result."""
-    return asyncio.run(_call_async(mcp, name, **args))
+    return asyncio.run(_call_async(mcp, tool_name, **args))
 
 
-async def _call_async(mcp, name: str, **args):
+async def _call_async(mcp, tool_name: str, **args):
     # call_tool raises ToolError when the tool fn raises (e.g. server 4xx);
     # otherwise structured_content IS the returned dict for dict-returning tools.
-    r = await mcp.call_tool(name, dict(args))
+    r = await mcp.call_tool(tool_name, dict(args))
     if getattr(r, "structured_content", None) is not None:
         return r.structured_content
     for c in getattr(r, "content", []):
@@ -42,12 +42,13 @@ def _tool_names(mcp):
 def test_get_tools_registered():
     mcp = build_mcp(_client(lambda r: httpx.Response(200, json={})))
     names = _tool_names(mcp)
-    # all 15 v0.3 tools present
+    # all 19 v0.3 tools present (10 observe + 5 semantic + 4 control)
     assert names == {
         "list_nodes", "get_node_status", "list_jobs", "get_job", "get_run_summary",
         "query_metrics", "tail_logs", "list_events", "list_checkpoints", "list_evaluations",
         "diagnose_run", "compare_runs", "compare_checkpoints", "get_best_checkpoint",
         "explain_failure",
+        "submit_job", "cancel_job", "retry_job", "evaluate_checkpoint",
     }
 
 
@@ -146,3 +147,84 @@ def test_whoami_and_list_events_query_params():
     out = _call(mcp, "list_events", severity="critical", limit=5)
     assert out["events"][0]["type"] == "OOM"
     assert "severity=critical" in seen["url"]
+
+
+# ----------------------------------------------------------------- control tools
+
+
+def test_submit_job_returns_task_handle_and_posts_body():
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"id": "job_9", "status": "QUEUED"})
+        return httpx.Response(404)
+
+    mcp = build_mcp(_client(handler), can_write=True)
+    out = _call(mcp, "submit_job", command=["python", "train.py"],
+                working_dir="/tmp/proj", name="r1", gpus=1)
+    assert out["taskId"] == "job_9" and out["state"] == "working"
+    assert out["pollIntervalMs"] == 15_000
+    assert any(a["tool"] == "get_job" for a in out["next_actions"])
+    body = seen["body"]
+    assert body["command"] == ["python", "train.py"]
+    assert body["working_dir"] == "/tmp/proj"
+    assert body["resources"] == {"gpu": 1, "cpu_only": False}
+    assert body["type"] == "TRAIN"
+
+
+def test_submit_job_refuses_without_write_scope():
+    mcp = build_mcp(_client(lambda r: httpx.Response(200, json={})), can_write=False)
+    try:
+        _call(mcp, "submit_job", command=["true"])
+    except Exception as e:  # noqa: BLE001
+        assert "write-scope" in str(e).lower() or "read scope" in str(e).lower()
+        return
+    raise AssertionError("submit_job should refuse without write scope")
+
+
+def test_cancel_job_requires_confirm():
+    mcp = build_mcp(_client(lambda r: httpx.Response(200, json={"status": "CANCELLED"})),
+                    can_write=True)
+    # confirm=False -> refuses
+    try:
+        _call(mcp, "cancel_job", job_id="job_1")
+    except Exception as e:  # noqa: BLE001
+        assert "confirm=true" in str(e).lower()
+    else:
+        raise AssertionError("cancel_job should require confirm=True")
+    # confirm=True -> proceeds, returns a handle
+    out = _call(mcp, "cancel_job", job_id="job_1", confirm=True)
+    assert out["taskId"] == "job_1" and out["state"] == "cancelled"
+
+
+def test_evaluate_checkpoint_handle_links_job():
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"id": "eval_1", "job_id": "job_7",
+                                         "checkpoint_id": "ckpt_1"})
+
+    out = _call(build_mcp(_client(handler), can_write=True),
+                "evaluate_checkpoint", checkpoint_id="ckpt_1",
+                command=["python", "eval.py"], suite="heldout")
+    assert out["job_id"] == "job_7"
+    assert out["next_actions"][0]["tool"] == "get_job"
+    assert "/api/v1/checkpoints/ckpt_1/evaluations" in seen["url"]
+    assert seen["body"] == {"command": ["python", "eval.py"], "suite": "heldout", "dataset": ""}
+
+
+def test_retry_job_forwards_and_returns_handle():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={"id": "job_3", "status": "QUEUED"})
+
+    out = _call(build_mcp(_client(handler), can_write=True),
+                "retry_job", job_id="job_3")
+    assert out["taskId"] == "job_3" and out["state"] == "working"
+    assert seen["url"].endswith("/api/v1/jobs/job_3/retry")
