@@ -15,7 +15,7 @@ from collections import defaultdict, deque
 
 from gpuctl_common.enums import EventSeverity, EventType
 from gpuctl_common.models import Event, MetricPoint
-from gpuctl_server import store
+from gpuctl_server import notify, store
 from gpuctl_server.db import Database
 from gpuctl_server.pubsub import PubSub
 
@@ -70,6 +70,7 @@ def _is_val_loss(name: str) -> bool:
 async def emit(db: Database, bus: PubSub, event: Event) -> Event:
     event = await store.insert_event(db, event)
     bus.publish("events", event.model_dump(mode="json"))
+    notify.notify_event(event)  # fire-and-forget webhook push (v0.2)
     return event
 
 

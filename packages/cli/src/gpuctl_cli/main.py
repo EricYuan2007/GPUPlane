@@ -7,7 +7,10 @@ launch the daemons on this host.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 import typer
@@ -232,6 +235,67 @@ def logs(job_id: str,
 
 
 # ---------------------------------------------------------------- runs
+
+
+@app.command("event-hook")
+def event_hook(cmd: list[str] = typer.Argument(..., help="Hook command run once per event"),
+               severity: str = typer.Option("", "--severity", "-s",
+                                            help="Only forward events of this severity")):
+    """Run a local command for every server event (roadmap §2 event-hook).
+
+    Each event is passed to the hook as JSON on stdin and via GPUCTL_EVENT_*
+    env vars (TYPE / SEVERITY / MESSAGE / RUN_ID / JOB_ID / NODE_ID / JSON).
+    Hooks are spawned fire-and-forget so a slow hook never stalls the stream.
+    Example: gpuctl event-hook -- /usr/local/bin/wake-agent.sh
+    """
+    c = client()
+    path = "/events/stream" + (f"?severity={severity}" if severity else "")
+    run_event_hook(c.stream_sse(path), cmd)
+
+
+def run_event_hook(events: Iterable[object], cmd: list[str]) -> int:
+    """Spawn `cmd` per event dict. Returns the number of events forwarded."""
+    procs: list[subprocess.Popen[bytes]] = []
+    count = 0
+    try:
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            count += 1
+            procs = [p for p in procs if p.poll() is None]  # reap finished hooks
+            env = os.environ.copy()
+            env.update({
+                "GPUCTL_EVENT_TYPE": str(ev.get("type", "")),
+                "GPUCTL_EVENT_SEVERITY": str(ev.get("severity", "")),
+                "GPUCTL_EVENT_MESSAGE": str(ev.get("message", "")),
+                "GPUCTL_EVENT_RUN_ID": str(ev.get("run_id") or ""),
+                "GPUCTL_EVENT_JOB_ID": str(ev.get("job_id") or ""),
+                "GPUCTL_EVENT_NODE_ID": str(ev.get("node_id") or ""),
+                "GPUCTL_EVENT_JSON": json.dumps(ev, ensure_ascii=False),
+            })
+            try:
+                p = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env)  # noqa: S603
+                if p.stdin is not None:
+                    try:
+                        p.stdin.write(env["GPUCTL_EVENT_JSON"].encode())
+                        p.stdin.close()
+                    except OSError:
+                        pass
+                procs.append(p)
+            except OSError as e:
+                err.print(f"hook spawn failed: {e}")
+            console.print(f"[{ev.get('severity')}] {ev.get('type')}: {ev.get('message')}",
+                          highlight=False, markup=False)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for p in procs:  # let in-flight hooks finish (briefly), then kill
+            if p.poll() is None:
+                try:
+                    p.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    p.terminate()
+    return count
 
 
 @run_app.command("list")

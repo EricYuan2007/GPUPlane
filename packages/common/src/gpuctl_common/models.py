@@ -390,12 +390,27 @@ class TokenEntry(BaseModel):
     scope: str = "write"             # read | write | agent | sdk
 
 
+class WebhookConfig(BaseModel):
+    """Outbound push target for events (roadmap §2 webhooks).
+
+    kind: "ntfy" (POST body + Title/Priority headers) or "bark" (POST JSON
+    {title, body} to the device URL). types empty = every event type.
+    """
+
+    url: str
+    kind: str = "ntfy"             # ntfy | bark
+    min_severity: EventSeverity = EventSeverity.WARNING
+    types: list[str] = Field(default_factory=list)
+    enabled: bool = True
+
+
 class ServerConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8600
     data_dir: str = "~/.gpuctl/server"
     log_tail_lines: int = 2000
     tokens: list[TokenEntry] = Field(default_factory=list)
+    webhooks: list[WebhookConfig] = Field(default_factory=list)
 
 
 class AgentConfig(BaseModel):

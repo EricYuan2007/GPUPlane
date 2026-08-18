@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from gpuctl_common.errors import ErrorBody, ErrorEnvelope, GpuCtlError
 from gpuctl_common.models import ServerConfig
+from gpuctl_server import notify
 from gpuctl_server.ctx import AppCtx
 from gpuctl_server.db import Database
 from gpuctl_server.gateway import agent_ws_endpoint
@@ -45,10 +46,12 @@ def create_app(cfg: ServerConfig) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await db.connect()
+        notify.configure(cfg.webhooks)
         await scheduler.start()
         await rollup.start()
         log.info("gpuctl-server ready (db=%s)", db.path)
         yield
+        await notify.drain()
         await scheduler.stop()
         await rollup.stop()
         await db.close()
