@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   api, fmtAgo, shortId, type Experiment, type MetricDefinition, type MetricsResp, type Run,
 } from "../api";
 import { MultiMetricChart, type OverlaySeries } from "../components/MultiMetricChart";
+import { DataTable, type Column } from "../components/DataTable";
+import { PageHeader } from "../components/PageHeader";
 import { StatusBadge } from "../components/StatusBadge";
 import { Empty, usePoll } from "../components/common";
+import { Button, CardSection, SELECT } from "../components/ui";
 
 const COLORS = ["#4cc38a", "#5ea6ff", "#f2cc60", "#ff7a90", "#b58cff", "#5ed4d4", "#ffa561", "#8fd460"];
 
@@ -16,7 +19,8 @@ function bestOf(run: Run, metric: string): { value: number; step: number | null 
 }
 
 export function ExperimentDetail() {
-  const { id } = useParams<{ id: string }>();
+  const { id = "" } = useParams<{ id: string }>();
+  const nav = useNavigate();
   const exp = usePoll(() => api.get<Experiment>(`/experiments/${id}`), 15000, [id]);
   const runs = usePoll(() => api.get<Run[]>(`/experiments/${id}/runs`), 10000, [id]) ?? [];
   const defs = usePoll(() => api.get<MetricDefinition[]>("/metric-definitions"), 30000, []) ?? [];
@@ -39,6 +43,10 @@ export function ExperimentDetail() {
     if (base.has(rid)) base.delete(rid); else base.add(rid);
     setPicked(base);
   };
+  const pickedIds = useMemo(
+    () => runs.filter((r) => isPicked(r.id)).map((r) => r.id),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [runs, picked]);
 
   const [overlay, setOverlay] = useState<OverlaySeries[]>([]);
   useEffect(() => {
@@ -72,72 +80,78 @@ export function ExperimentDetail() {
     });
   }, [runs, effectiveMetric, direction]);
 
+  const colorOf = (rid: string) => {
+    const idx = pickedIds.indexOf(rid);
+    return idx >= 0 ? COLORS[idx % COLORS.length] : "#555";
+  };
+
+  const columns: Column<Run>[] = [
+    { key: "pick", header: "", className: "w-8",
+      cell: (r) => (
+        <input type="checkbox" checked={isPicked(r.id)} onChange={() => toggle(r.id)}
+          onClick={(e) => e.stopPropagation()} title="include in chart" />
+      ) },
+    { key: "run", header: "run", cell: (r) => {
+      const best = bestOf(r, effectiveMetric);
+      const isBest = sorted[0]?.id === r.id && best != null && runs.length > 1;
+      return (
+        <span>
+          <span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: colorOf(r.id) }} />
+          <span className="font-medium">{r.name || shortId(r.id)}</span>
+          {isBest && (
+            <span className="ml-2 rounded bg-[--color-accent] px-1 text-[--color-surface-0] text-[10px] font-semibold">best</span>
+          )}
+        </span>
+      );
+    } },
+    { key: "status", header: "status",
+      cell: (r) => <StatusBadge status={r.summary?.status ?? r.status} /> },
+    { key: "source", header: "source", className: "text-xs text-[--color-dim]", cell: (r) => r.source },
+    { key: "best", header: `best ${effectiveMetric || "metric"}`, className: "mono text-right",
+      headerClassName: "text-right",
+      cell: (r) => bestOf(r, effectiveMetric)?.value.toPrecision(5) ?? "-" },
+    { key: "step", header: "@step", className: "mono text-right text-[--color-dim]",
+      headerClassName: "text-right",
+      cell: (r) => bestOf(r, effectiveMetric)?.step ?? "-" },
+    { key: "created", header: "created", className: "text-right text-xs text-[--color-dim]",
+      headerClassName: "text-right",
+      cell: (r) => fmtAgo(r.created_at) },
+  ];
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-baseline gap-3">
-        <Link to="/experiments" className="text-xs text-[--color-dim] hover:text-[--color-fg]">← experiments</Link>
-        <h2 className="text-lg font-semibold">{exp?.name ?? shortId(id)}</h2>
-        {exp?.description && <span className="text-xs text-[--color-dim]">{exp.description}</span>}
-      </div>
+      <PageHeader
+        breadcrumbs={[{ label: "Experiments", to: "/experiments" }, { label: exp?.name ?? shortId(id) }]}
+        title={exp?.name ?? shortId(id)}
+        subtitle={exp?.description}
+        id={id}
+        actions={pickedIds.length >= 2 && (
+          <Button variant="primary"
+            onClick={() => nav(`/compare?runs=${pickedIds.join(",")}`)}>
+            compare selected ({pickedIds.length}) →
+          </Button>
+        )} />
 
-      <div className="rounded border border-[--color-border] bg-[--color-panel] p-3">
-        <div className="mb-2 flex items-center gap-3">
-          <h3 className="text-xs font-semibold uppercase text-[--color-dim]">compare</h3>
-          <select value={effectiveMetric} onChange={(e) => setMetric(e.target.value)}
-            className="rounded border border-[--color-border] bg-black/30 px-2 py-1 text-xs outline-none">
+      <CardSection title="compare"
+        extra={<>
+          <select value={effectiveMetric} onChange={(e) => setMetric(e.target.value)} className={SELECT}>
             {metricNames.map((n) => <option key={n} value={n}>{n}{n === primary ? " ★" : ""}</option>)}
             {!metricNames.length && <option value="">no metrics</option>}
           </select>
-          <span className="text-[11px] text-[--color-dim]">
+          <span className="text-xs text-[--color-tertiary]">
             {direction === "maximize" ? "higher is better" : "lower is better"} · table sorted by best {effectiveMetric || "-"}
           </span>
-        </div>
+        </>}>
         {overlay.length > 0 && effectiveMetric
           ? <MultiMetricChart series={overlay} />
           : <Empty>{effectiveMetric ? "no data for this metric" : "runs have not logged metrics yet"}</Empty>}
-      </div>
+      </CardSection>
 
-      <div className="rounded border border-[--color-border] bg-[--color-panel] p-3">
-        <h3 className="mb-2 text-xs font-semibold uppercase text-[--color-dim]">runs ({runs.length})</h3>
-        <table className="w-full text-[12px]">
-          <thead className="text-[10px] uppercase text-[--color-dim]">
-            <tr>
-              <th className="py-1 text-left" /><th className="text-left">run</th>
-              <th className="text-left">status</th><th className="text-left">source</th>
-              <th className="text-right">best {effectiveMetric || "metric"}</th>
-              <th className="text-right">@step</th><th className="text-right">created</th>
-            </tr>
-          </thead>
-          <tbody>
-            {sorted.map((r, i) => {
-              const best = bestOf(r, effectiveMetric);
-              const isBest = i === 0 && best != null && runs.length > 1;
-              return (
-                <tr key={r.id} className="border-t border-[--color-border]">
-                  <td className="py-1.5 pr-2">
-                    <input type="checkbox" checked={isPicked(r.id)} onChange={() => toggle(r.id)}
-                      title="include in chart" />
-                  </td>
-                  <td className="py-1.5">
-                    <span className="mr-1.5 inline-block h-2 w-2 rounded-full"
-                      style={{ background: COLORS[runs.filter((x) => isPicked(x.id)).findIndex((x) => x.id === r.id) % COLORS.length] ?? "#555" }} />
-                    <Link to={`/runs/${r.id}`} className="text-[--color-accent] hover:underline">
-                      {r.name || shortId(r.id)}
-                    </Link>
-                    {isBest && <span className="ml-2 rounded bg-[--color-accent] px-1 text-[10px] font-semibold text-black">best</span>}
-                  </td>
-                  <td className="py-1.5"><StatusBadge status={r.summary?.status ?? r.status} /></td>
-                  <td className="py-1.5 text-[--color-dim]">{r.source}</td>
-                  <td className="mono py-1.5 text-right">{best ? best.value.toPrecision(5) : "-"}</td>
-                  <td className="mono py-1.5 text-right text-[--color-dim]">{best?.step ?? "-"}</td>
-                  <td className="py-1.5 text-right text-[--color-dim]">{fmtAgo(r.created_at)}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {!runs.length && <Empty>no runs in this experiment yet</Empty>}
-      </div>
+      <CardSection title={`runs (${runs.length})`}>
+        <DataTable rows={sorted} columns={columns} keyFn={(r) => r.id}
+          onRowClick={(r) => nav(`/runs/${r.id}`)}
+          empty={<Empty>no runs in this experiment yet</Empty>} />
+      </CardSection>
     </div>
   );
 }
