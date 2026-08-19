@@ -238,7 +238,8 @@ def build_mcp(client: ServerClient, *, can_write: bool = True) -> FastMCP:
                 tool="compare_checkpoints", args={"ids": [checkpoint_id]},
                 reason="see this checkpoint's evaluations once the job finishes"))
         return TaskHandle(taskId=job_id or checkpoint_id, job_id=job_id,
-                          state="working", pollIntervalMs=_GPU_POLL_MS,
+                          state="working", status="QUEUED",
+                          pollIntervalMs=_GPU_POLL_MS,
                           ttlMs=_TASK_TTL_MS, next_actions=next_actions)
 
     @mcp.tool

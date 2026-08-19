@@ -102,15 +102,26 @@ async def diagnose_run(db: Database, run_id: str) -> RunDiagnosis | None:
     direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
 
     convergence: dict[str, Any] = {}
+    overfit = False
     if primary_name and s:
         convergence["trend"] = s.trend.get(primary_name)
         convergence["latest"] = s.latest.get(primary_name)
         best = s.best.get(primary_name)
         convergence["best"] = best.get("value") if best else None
-        convergence["best_step"] = best.get("step") if best else None
+        train_best_step = best.get("step") if best else None
+        convergence["best_step"] = train_best_step
         convergence["improving"] = _is_improving(db_run=run, metric=primary_name,
                                                  direction=direction)
         convergence["stalled"] = _is_stalled(run, primary_name)
+        # heldout-eval lens (checkpoint evaluations): separate from training-time
+        # metrics above; surfaces overfit when eval peaked earlier than training.
+        ev = await _best_eval(db, run_id, primary_name, direction)
+        if ev is not None:
+            convergence["eval_best"] = ev["value"]
+            convergence["eval_best_step"] = ev["step"]
+            if (ev["step"] is not None and train_best_step is not None
+                    and ev["step"] < train_best_step):
+                overfit = True
 
     anomalies = [
         {"type": e.type.value, "severity": e.severity.value, "message": e.message,
@@ -137,11 +148,22 @@ async def diagnose_run(db: Database, run_id: str) -> RunDiagnosis | None:
             tool="explain_failure", args={"run_id": run_id},
             reason="OOM detected — get a structured failure explanation"))
 
+    health_warnings: list[dict[str, Any]] = list(s.health.get("warnings", []) if s else [])
+    if overfit:
+        health_warnings.append({
+            "type": "OVERFITTING", "severity": "warning", "ts": None,
+            "message": "heldout eval peaked earlier than the training best — "
+                       "prefer the eval-best checkpoint, not the last one",
+        })
+        next_actions.append(NextAction(
+            tool="get_best_checkpoint", args={"run_id": run_id, "metric": primary_name},
+            reason="heldout eval peaked earlier than training — keep the eval-best checkpoint, not the last"))
+
     return RunDiagnosis(
         run_id=run_id, name=run.name, status=s.status if s else run.status,
         progress=s.progress if s else {}, primary_metric=primary_name,
         convergence=convergence, anomalies=anomalies,
-        health_warnings=s.health.get("warnings", []) if s else [],
+        health_warnings=health_warnings,
         next_actions=next_actions,
     )
 
@@ -176,9 +198,39 @@ def _is_stalled(run: Run, metric: str) -> bool:
     return trend == "stable"
 
 
+async def _best_eval(db: Database, run_id: str, metric: str,
+                    direction: MetricDirection) -> dict[str, Any] | None:
+    """Best SUCCEEDED checkpoint evaluation of a run for `metric`. Returns
+    {value, step, checkpoint_id} or None. Used by compare_runs (value) and
+    diagnose_run (step) so run-level semantics reflect heldout eval results,
+    not just training-time metrics."""
+    best: dict[str, Any] | None = None
+    for ev in await store.list_evaluations(db, run_id=run_id):
+        if ev.status != "SUCCEEDED" or metric not in ev.metrics:
+            continue
+        v = ev.metrics[metric]
+        if _finite(v) and (best is None or _better(direction, v, best["value"])):
+            best = {"value": v, "checkpoint_id": ev.checkpoint_id, "run_id": ev.run_id}
+    if best is not None:
+        ckpt = await store.get_checkpoint(db, best["checkpoint_id"])
+        best["step"] = ckpt.step if ckpt else None
+    return best
+
+
+async def _best_eval_value(db: Database, run_id: str, metric: str,
+                           direction: MetricDirection) -> float | None:
+    """Best primary-metric value from SUCCEEDED checkpoint evaluations of a run
+    (None if none). Thin wrapper over _best_eval for callers that need only the
+    value (compare_runs ranks runs by it)."""
+    ev = await _best_eval(db, run_id, metric, direction)
+    return ev["value"] if ev else None
+
+
 async def compare_runs(db: Database, ids: list[str], metric: str | None = None) -> RunComparison:
     """Side-by-side semantic comparison of runs. Picks a best run by the primary
-    metric's best value (direction-aware). Returns next_actions."""
+    metric — preferring SUCCEEDED checkpoint evaluations (heldout) and falling
+    back to the training-run summary best, mirroring get_best_checkpoint so the
+    two agree. Returns next_actions."""
     primary_def, primary_name = await _primary(db, metric)
     direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
 
@@ -188,14 +240,18 @@ async def compare_runs(db: Database, ids: list[str], metric: str | None = None) 
     best_val: float | None = None
     for r in runs:
         s = r.summary
-        best: dict[str, Any] | None = None
         latest: float | None = None
         trend: str | None = None
         if s and primary_name:
-            best = s.best.get(primary_name)
             latest = s.latest.get(primary_name)
             trend = s.trend.get(primary_name)
-        val = best.get("value") if best else None
+        # best value: eval results first, training summary best as fallback
+        val = await _best_eval_value(db, r.id, primary_name, direction) \
+            if primary_name else None
+        if val is None and s and primary_name:
+            b = s.best.get(primary_name)
+            if b and _finite(b.get("value")):
+                val = b["value"]
         if _finite(val) and (best_val is None or _better(direction, val, best_val)):
             best_val, best_run = val, r.id
         entries.append(RunComparisonEntry(
@@ -389,17 +445,19 @@ async def explain_failure(db: Database, *, run_id: str | None = None,
 
     next_actions: list[NextAction] = []
     if job and job.status.value in ("FAILED", "CANCELLED", "LOST"):
-        # For OOM/NaN an unchanged retry reuses the job's command and fails the
-        # same way (CLAUDE.md: fix the config before retrying) — say so, so the
-        # agent doesn't burn a slot on a guaranteed-repeat failure.
         if cause.startswith("OOM") or cause.startswith("non-finite"):
-            reason = ("retry_job ONLY after applying the suggested fix above "
-                      "(smaller batch / lower lr) — re-running unchanged fails "
-                      "the same way; or submit_job with adjusted args")
+            # retry_job reuses the job's stored command and will fail the same
+            # way — a config fix (smaller batch / lower lr) needs a fresh run.
+            # Hand the agent the old command as a base to edit.
+            next_actions.append(NextAction(
+                tool="submit_job",
+                args={"command": job.command, "working_dir": job.working_dir},
+                reason="start a new run with the fix applied (e.g. halve batch) — "
+                       "retry_job reuses this command and re-fails identically"))
         else:
-            reason = "retry the failed job once the cause is addressed"
-        next_actions.append(NextAction(
-            tool="retry_job", args={"job_id": job.id}, reason=reason))
+            next_actions.append(NextAction(
+                tool="retry_job", args={"job_id": job.id},
+                reason="retry the failed job once the cause is addressed"))
     if rid:
         next_actions.append(NextAction(
             tool="diagnose_run", args={"run_id": rid},

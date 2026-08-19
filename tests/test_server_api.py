@@ -696,12 +696,108 @@ def test_semantic_explain_failure(client):
     e = client.get(f"/api/v1/runs/{rid}/failure", headers=WRITE).json()
     assert "OOM" in e["likely_cause"]
     assert any("batch size" in f.lower() for f in e["suggested_fixes"])
-    retry_na = next(a for a in e["next_actions"] if a["tool"] == "retry_job")
-    assert any(a["tool"] == "retry_job" for a in e["next_actions"])
-    # bug fix: an unchanged OOM retry reuses the command and fails the same way
-    # (CLAUDE.md: fix config first) — the reason must say so, not blind-suggest retry
-    assert "unchanged" in retry_na["reason"].lower() or "fix" in retry_na["reason"].lower()
+    # Fix B: OOM must NOT suggest retry_job (it reuses the stored command and
+    # re-fails identically — CLAUDE.md says fix the config first). Instead it
+    # hands the agent the old command as a base for a fresh submit_job.
+    assert not any(a["tool"] == "retry_job" for a in e["next_actions"]), \
+        "OOM must not blind-suggest retry_job (unchanged retry re-fails)"
+    submit_na = next(a for a in e["next_actions"] if a["tool"] == "submit_job")
+    assert submit_na["args"]["command"] == ["python", "train.py"]
+    assert submit_na["args"]["working_dir"] == "/tmp"
+    assert "re-fails" in submit_na["reason"].lower() or "fix" in submit_na["reason"].lower()
     assert any("exit_code=1" in ev for ev in e["evidence"])
+
+
+def test_compare_runs_prefers_eval_over_training_best(client):
+    """Regression (Fix A): compare_runs ranked runs by the training-run best,
+    ignoring SUCCEEDED checkpoint evaluations — so it could crown a run that
+    overfits late over one whose heldout eval is genuinely better. It must prefer
+    eval results (mirroring get_best_checkpoint), falling back to training best
+    only when no evaluation exists."""
+    import asyncio
+
+    from gpuctl_common.models import ServerConfig, TokenEntry
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.gateway import _attach_eval_result
+    from gpuctl_server.pubsub import PubSub
+
+    # r1: training best 0.91 (step 3) but heldout eval only 0.70 (overfits late)
+    # r2: training best 0.80 (step 3) but heldout eval 0.85 (generalizes better)
+    r1 = _seed_semantic_run(client, "overfit-late", [0.10, 0.30, 0.50, 0.91])
+    r2 = _seed_semantic_run(client, "generalizes", [0.10, 0.30, 0.60, 0.80])
+
+    def ckpt(rid, step):
+        return client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                           json={"path": f"/tmp/{rid}-{step}", "step": step}).json()
+    e1 = client.post(f"/api/v1/checkpoints/{ckpt(r1, 3)['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+    e2 = client.post(f"/api/v1/checkpoints/{ckpt(r2, 3)['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+
+    async def attach(eval_id, metrics):
+        ev = client.get(f"/api/v1/evaluations/{eval_id}", headers=WRITE).json()
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        await _attach_eval_result(ctx, ev["job_id"], {"metrics": metrics, "runtime_s": 1.0})
+    asyncio.run(attach(e1["id"], {"acc": 0.70}))
+    asyncio.run(attach(e2["id"], {"acc": 0.85}))
+
+    cmp = client.get(f"/api/v1/runs/compare?ids={r1},{r2}", headers=WRITE).json()
+    # eval-preference: r2 (eval 0.85) beats r1 (eval 0.70) despite r1's higher
+    # training best (0.91) — the old code would have wrongly crowned r1.
+    assert cmp["best_run_id"] == r2
+    r2_entry = next(e for e in cmp["runs"] if e["run_id"] == r2)
+    assert r2_entry["best"] == 0.85 and r2_entry["is_best"]
+
+
+def test_diagnose_run_surfaces_eval_and_overfit(client):
+    """Regression (Fix D): diagnose_run reported only training-time convergence
+    (best/best_step/improving/stalled) and was blind to heldout checkpoint
+    evaluations — it would say best_step=3 while get_best_checkpoint pointed at
+    step 1 (the eval-best). It must surface eval_best/eval_best_step and emit an
+    overfit health warning when heldout eval peaked earlier than training."""
+    import asyncio
+
+    from gpuctl_common.models import ServerConfig, TokenEntry
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.gateway import _attach_eval_result
+    from gpuctl_server.pubsub import PubSub
+
+    # training keeps improving to step 3 (best 0.91 @ step 3), but heldout eval
+    # peaked at step 1 (0.95) then fell to 0.70 at step 3 — classic overfit.
+    rid = _seed_semantic_run(client, "overfit", [0.10, 0.50, 0.70, 0.91])
+
+    def ckpt(step):
+        return client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                           json={"path": f"/tmp/{rid}-{step}", "step": step}).json()
+    e1 = client.post(f"/api/v1/checkpoints/{ckpt(1)['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+    e2 = client.post(f"/api/v1/checkpoints/{ckpt(3)['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+
+    async def attach(eval_id, metrics):
+        ev = client.get(f"/api/v1/evaluations/{eval_id}", headers=WRITE).json()
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        await _attach_eval_result(ctx, ev["job_id"], {"metrics": metrics, "runtime_s": 1.0})
+    asyncio.run(attach(e1["id"], {"acc": 0.95}))
+    asyncio.run(attach(e2["id"], {"acc": 0.70}))
+
+    d = client.get(f"/api/v1/runs/{rid}/diagnosis", headers=WRITE).json()
+    conv = d["convergence"]
+    # training lens unchanged
+    assert conv["best"] == 0.91 and conv["best_step"] == 3
+    # heldout-eval lens now surfaced
+    assert conv["eval_best"] == 0.95 and conv["eval_best_step"] == 1
+    # overfit warning + a next_action pointing at the eval-best checkpoint
+    assert any(w.get("type") == "OVERFITTING"
+               or "overfit" in w.get("message", "").lower()
+               for w in d["health_warnings"])
+    assert any(a["tool"] == "get_best_checkpoint"
+               and ("overfit" in a["reason"].lower() or "eval-best" in a["reason"].lower())
+               for a in d["next_actions"])
 
 
 def _ctx(client):
