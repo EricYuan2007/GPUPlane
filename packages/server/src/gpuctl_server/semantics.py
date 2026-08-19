@@ -316,6 +316,23 @@ async def compare_checkpoints(db: Database, ids: list[str],
                                 next_actions=next_actions)
 
 
+async def _run_has_overfit(db: Database, run_id: str) -> bool:
+    """True if the run has an OVERFITTING_SUSPECTED event (from the
+    EventDetector). Used for tie-breaking in get_best_checkpoint."""
+    evs = await store.list_events(db, run_id=run_id, limit=200)
+    return any(e.type == EventType.OVERFITTING_SUSPECTED for e in evs)
+
+
+async def _run_healthier(db: Database, run_a: str | None, run_b: str | None) -> bool:
+    """True if run_a is healthier than run_b for tie-breaking: a has no
+    OVERFITTING_SUSPECTED event while b does. Targets the round-5 case where an
+    overfit run ties a healthy one on the primary value — the healthy run's
+    checkpoint is the one to keep."""
+    if not run_a or not run_b:
+        return False
+    return (not await _run_has_overfit(db, run_a)) and await _run_has_overfit(db, run_b)
+
+
 async def get_best_checkpoint(
     db: Database, run_ids: list[str], metric: str | None = None,
 ) -> CheckpointRecommendation | None:
@@ -328,22 +345,39 @@ async def get_best_checkpoint(
         return None
     direction = primary_def.direction
 
-    # 1. evaluation results
-    best: tuple[float, Evaluation] | None = None
+    # 1. evaluation results — pick the best by the primary metric; on an exact
+    # tie, prefer the checkpoint from a healthier run (no OVERFITTING_SUSPECTED
+    # event) and surface all tied ids so the agent isn't silently steered toward
+    # a degraded/overfit run (round-5 M1: a tied overfit run was being returned).
+    best_ev: Evaluation | None = None
+    best_val: float | None = None
+    tied: list[str] = []
     for rid in run_ids:
         for ev in await store.list_evaluations(db, run_id=rid):
             if ev.status != "SUCCEEDED" or primary_name not in ev.metrics:
                 continue
             v = ev.metrics[primary_name]
-            if best is None or _better(direction, v, best[0]):
-                best = (v, ev)
-    if best is not None:
-        v, ev = best
-        ckpt = await store.get_checkpoint(db, ev.checkpoint_id)
+            if best_ev is None:
+                best_ev, best_val = ev, v
+            elif _better(direction, v, best_val):
+                best_ev, best_val = ev, v
+                tied = []  # a new strict best resets the tie set
+            elif v == best_val:
+                # exact tie (rare; e.g. a deterministic sim produces identical
+                # heldout evals) — prefer a healthier run, else just record it
+                if await _run_healthier(db, ev.run_id, best_ev.run_id):
+                    tied.append(best_ev.checkpoint_id)
+                    best_ev, best_val = ev, v
+                else:
+                    tied.append(ev.checkpoint_id)
+    if best_ev is not None:
+        ckpt = await store.get_checkpoint(db, best_ev.checkpoint_id)
         return CheckpointRecommendation(metric=primary_name, direction=direction,
-                                        checkpoint_id=ev.checkpoint_id,
-                                        run_id=ev.run_id or "",
-                                        step=ckpt.step if ckpt else None, value=v)
+                                        checkpoint_id=best_ev.checkpoint_id,
+                                        run_id=best_ev.run_id or "",
+                                        step=ckpt.step if ckpt else None,
+                                        value=best_ev.metrics[primary_name],
+                                        tied_checkpoint_ids=tied)
 
     # 2. fallback: training-run best metric value (must have a checkpoint at that step)
     best_fb: tuple[float, str, str, int | None] | None = None

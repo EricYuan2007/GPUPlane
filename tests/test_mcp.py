@@ -42,10 +42,11 @@ def _tool_names(mcp):
 def test_get_tools_registered():
     mcp = build_mcp(_client(lambda r: httpx.Response(200, json={})))
     names = _tool_names(mcp)
-    # all 19 v0.3 tools present (10 observe + 5 semantic + 4 control)
+    # all 20 v0.3 tools present (11 observe + 5 semantic + 4 control)
     assert names == {
         "list_nodes", "get_node_status", "list_jobs", "get_job", "get_run_summary",
-        "query_metrics", "tail_logs", "list_events", "list_checkpoints", "list_evaluations",
+        "query_metrics", "tail_logs", "list_events", "list_checkpoints",
+        "list_evaluations", "list_metric_definitions",
         "diagnose_run", "compare_runs", "compare_checkpoints", "get_best_checkpoint",
         "explain_failure",
         "submit_job", "cancel_job", "retry_job", "evaluate_checkpoint",
@@ -268,3 +269,20 @@ def test_get_job_surfaces_run_id():
                                         "run_id": "run_42"})
     out = _call(build_mcp(_client(handler)), "get_job", job_id="job_1")
     assert out["run_id"] == "run_42"
+
+
+def test_list_metric_definitions_forwards():
+    # round-5 L3: an agent must be able to list metric definitions (name,
+    # direction, is_primary) over MCP — without it, there was no way to
+    # confirm the primary metric the semantic layer ranks by except via REST.
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json=[{"name": "eval/loss", "direction": "minimize",
+                                          "is_primary": True}])
+
+    out = _call(build_mcp(_client(handler)), "list_metric_definitions")
+    assert seen["url"].endswith("/metric-definitions")
+    assert out == {"definitions": [{"name": "eval/loss", "direction": "minimize",
+                                    "is_primary": True}]}

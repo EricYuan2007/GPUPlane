@@ -132,8 +132,13 @@ async def create_evaluation(ckpt_id: str, body: EvaluationCreateRequest,
     working_dir = body.working_dir or (tj.working_dir if tj else "")
 
     eval_id = new_id("eval")
+    # run-aware name so list_jobs can tell which run/checkpoint an eval belongs
+    # to without parsing .command (round-5 L2: the old "eval-<step>" collided
+    # across runs — every run has a step-10 eval).
+    run_label = (train_run.name if train_run and train_run.name else ckpt.run_id)[:24]
+    step_label = ckpt.step if ckpt.step is not None else ckpt.id[:8]
     spec = JobSubmit(
-        name=f"eval-{ckpt.step if ckpt.step is not None else ckpt.id[:12]}",
+        name=f"eval:{run_label}:step{step_label}",
         command=body.command,
         working_dir=working_dir,
         env={**body.env,

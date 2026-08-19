@@ -449,6 +449,9 @@ def test_evaluation_job_and_checkpoint_recommendation(client):
     job = client.get(f"/api/v1/jobs/{e1['job_id']}", headers=WRITE).json()
     assert job["type"] == "EVALUATE"
     assert job["env"]["GPUCTL_EVAL_CHECKPOINT"] == "/tmp/ck-10"
+    # round-5 L2: eval job name must be run-aware (eval:<run>:step<N>) so
+    # list_jobs can tell runs apart — the old "eval-10" collided across runs.
+    assert job["name"] == "eval:tr:step10", job["name"]
 
     # unknown checkpoint -> 404
     assert client.post("/api/v1/checkpoints/ckpt_nope/evaluations", headers=WRITE,
@@ -802,6 +805,73 @@ def test_diagnose_run_surfaces_eval_best_fields_no_auto_overfit(client):
                    or "overfit" in w.get("message", "").lower()
                    for w in d["health_warnings"]), \
         "diagnose_run must not auto-emit a brittle OVERFITTING warning"
+
+
+def test_get_best_checkpoint_tie_prefers_healthy_run(client):
+    """Regression (round-5 M1): under an exact primary-value tie across runs,
+    get_best_checkpoint(experiment_id=) used to return whichever it hit first —
+    which, in the round-5 sim, was the OVERFITTING run's checkpoint. It must
+    prefer the checkpoint from a healthier run (no OVERFITTING_SUSPECTED event)
+    AND surface the tie (tied_checkpoint_ids) so the agent isn't silently
+    steered toward a degraded run."""
+    import asyncio
+
+    from gpuctl_common.enums import EventSeverity, EventType
+    from gpuctl_common.models import Event, ServerConfig, TokenEntry
+    from gpuctl_server import detector
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.gateway import _attach_eval_result
+    from gpuctl_server.pubsub import PubSub
+
+    # two runs in one experiment, each with a step-10 checkpoint evaluated to
+    # the SAME acc (0.90) -> an exact tie on the primary metric.
+    client.put("/api/v1/metric-definitions/acc", headers=WRITE,
+               json={"name": "acc", "direction": "maximize", "is_primary": True})
+    a = client.post("/api/v1/runs", headers=SDK,
+                    json={"name": "tie-healthy", "project": "m1", "experiment": "tie"}).json()["id"]
+    b = client.post("/api/v1/runs", headers=SDK,
+                    json={"name": "tie-overfit", "project": "m1", "experiment": "tie"}).json()["id"]
+
+    def ckpt(rid):
+        return client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                           json={"path": f"/tmp/{rid}-10", "step": 10}).json()
+    ca, cb = ckpt(a), ckpt(b)
+    ea = client.post(f"/api/v1/checkpoints/{ca['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+    eb = client.post(f"/api/v1/checkpoints/{cb['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+
+    async def attach(eval_id, metrics):
+        ev = client.get(f"/api/v1/evaluations/{eval_id}", headers=WRITE).json()
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        await _attach_eval_result(ctx, ev["job_id"], {"metrics": metrics, "runtime_s": 1.0})
+    asyncio.run(attach(ea["id"], {"acc": 0.90}))
+    asyncio.run(attach(eb["id"], {"acc": 0.90}))  # identical -> tie
+
+    # mark run b (tie-overfit) with an OVERFITTING_SUSPECTED event
+    async def mark_overfit():
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        await detector.emit(ctx.db, ctx.bus, Event(
+            type=EventType.OVERFITTING_SUSPECTED, severity=EventSeverity.WARNING,
+            run_id=b, message="train loss falling but eval/loss rose"))
+    asyncio.run(mark_overfit())
+
+    # find the experiment id (run carries experiment_id)
+    ra = client.get(f"/api/v1/runs/{a}", headers=WRITE).json()
+    exp_id = ra.get("experiment_id")
+    assert exp_id, "run must be linked to an experiment"
+
+    rec = client.get(f"/api/v1/checkpoints:recommend?experiment_id={exp_id}",
+                     headers=WRITE).json()
+    # winner is the HEALTHY run's checkpoint, NOT the overfit run's
+    assert rec["checkpoint_id"] == ca["id"], rec
+    assert rec["run_id"] == a
+    # the tie is surfaced so an agent can see the overfit run was tied
+    assert cb["id"] in rec.get("tied_checkpoint_ids", []), rec
 
 
 def _ctx(client):

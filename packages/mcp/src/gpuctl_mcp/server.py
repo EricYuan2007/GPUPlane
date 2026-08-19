@@ -121,6 +121,14 @@ def build_mcp(client: ServerClient, *, can_write: bool = True) -> FastMCP:
         return {"evaluations": await client.list_evaluations(run_id=run_id,
                                                              checkpoint_id=checkpoint_id)}
 
+    @mcp.tool
+    async def list_metric_definitions() -> dict:
+        """Registered metrics: name, direction (minimize/maximize), and which is
+        is_primary (the one compare_runs / get_best_checkpoint / diagnose_run
+        rank by). Call this first to confirm the primary metric before relying on
+        best/winner verdicts. Read scope."""
+        return {"definitions": await client.list_metric_definitions()}
+
     # ============================================================ semantic (read)
 
     @mcp.tool

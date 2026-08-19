@@ -79,6 +79,32 @@ async def test_overfitting_silent_when_val_tracks_train(db):
     assert EventType.OVERFITTING_SUSPECTED.value not in await _types(db, "run_ok")
 
 
+async def test_overfitting_fires_on_short_4point_val_series(db):
+    """Regression (round-5 M2): a run that evals infrequently (4 held-out eval
+    points — e.g. eval-every=10 over 40 steps) must STILL fire
+    OVERFITTING_SUSPECTED when val clearly diverges. The old
+    OVERFIT_MIN_POINTS=10 meant a 4-eval run could never fire even on a clean
+    1.14->3.44 degradation. The 1.5x divergence ratio guards flukes, not the
+    point count."""
+    bus = PubSub()
+    train = [1.0 * (0.9 ** i) for i in range(40)]           # 40 train pts, falling
+    val = [1.14, 1.41, 2.34, 3.44]                          # 4 eval pts, diverging
+    await detector.detect_on_metrics(db, bus, "run_s4", _pts("train/loss", train), None)
+    await detector.detect_on_metrics(db, bus, "run_s4", _pts("eval/loss", val), None)
+    assert EventType.OVERFITTING_SUSPECTED.value in await _types(db, "run_s4")
+
+
+async def test_overfitting_silent_on_short_4point_healthy_val(db):
+    """Regression (round-5 M2): a 4-eval healthy run (val still falling,
+    val_last==val_min) must NOT fire — no divergence."""
+    bus = PubSub()
+    train = [1.0 * (0.9 ** i) for i in range(40)]
+    val = [0.30, 0.25, 0.22, 0.20]                          # 4 eval pts, still falling
+    await detector.detect_on_metrics(db, bus, "run_h4", _pts("train/loss", train), None)
+    await detector.detect_on_metrics(db, bus, "run_h4", _pts("eval/loss", val), None)
+    assert EventType.OVERFITTING_SUSPECTED.value not in await _types(db, "run_h4")
+
+
 async def test_gpu_underutilized_fires_on_sustained_idle(db):
     bus = PubSub()
     base = 1_000_000

@@ -107,6 +107,10 @@ class ServerClient:
     async def list_checkpoints(self, run_id: str) -> list[dict]:
         return await self._get(f"/runs/{run_id}/checkpoints")
 
+    async def list_metric_definitions(self) -> list[dict]:
+        """Registered metrics (name, direction, is_primary). Read scope."""
+        return await self._get("/metric-definitions")
+
     async def list_evaluations(self, run_id: str | None = None,
                                checkpoint_id: str | None = None) -> list[dict]:
         return await self._get("/evaluations", run_id=run_id, checkpoint_id=checkpoint_id)

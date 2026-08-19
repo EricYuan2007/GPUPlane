@@ -384,6 +384,11 @@ class CheckpointRecommendation(BaseModel):
     run_id: str
     step: int | None = None
     value: float
+    # other checkpoint_ids that tied on the primary value (empty unless there
+    # was an exact tie). round-5 M1: under ties, the winner is the one from a
+    # healthier run (no OVERFITTING_SUSPECTED); ties are surfaced so the agent
+    # isn't silently steered toward a degraded run.
+    tied_checkpoint_ids: list[str] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------- v0.3 semantic layer
