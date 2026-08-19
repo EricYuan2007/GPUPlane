@@ -87,7 +87,11 @@ class ServerClient:
 
     async def query_metrics(self, run_id: str, names: list[str] | None = None,
                            window: str | None = None, limit: int = 5000) -> dict:
-        return await self._get(f"/runs/{run_id}/metrics", names=names,
+        # REST declares `names: str` and splits on comma; joining here keeps a
+        # list from being serialized as repeated ?names=a&names=b (which FastAPI
+        # binds to a single value, silently dropping all but one).
+        names_param = ",".join(names) if names else None
+        return await self._get(f"/runs/{run_id}/metrics", names=names_param,
                                window=window, limit=limit)
 
     async def tail_logs(self, job_id: str, stream: str = "combined",

@@ -184,8 +184,13 @@ def test_submit_job_refuses_without_write_scope():
     raise AssertionError("submit_job should refuse without write scope")
 
 
-def test_cancel_job_requires_confirm():
-    mcp = build_mcp(_client(lambda r: httpx.Response(200, json={"status": "CANCELLED"})),
+def test_cancel_job_requires_confirm_and_reads_result_field():
+    # REST cancel returns {"job_id", "result": "CANCELLED"|"cancel-requested"|...}
+    # (NOT a "status" key) — regression: server.py must read .result, not .status.
+    def handler(payload):
+        return lambda r: httpx.Response(200, json=payload)
+
+    mcp = build_mcp(_client(handler({"job_id": "job_1", "result": "CANCELLED"})),
                     can_write=True)
     # confirm=False -> refuses
     try:
@@ -194,9 +199,34 @@ def test_cancel_job_requires_confirm():
         assert "confirm=true" in str(e).lower()
     else:
         raise AssertionError("cancel_job should require confirm=True")
-    # confirm=True -> proceeds, returns a handle
+    # confirm=True on a cancelled job -> state=cancelled, status=CANCELLED
     out = _call(mcp, "cancel_job", job_id="job_1", confirm=True)
     assert out["taskId"] == "job_1" and out["state"] == "cancelled"
+    assert out["status"] == "CANCELLED"
+
+    # cancel-requested (running job) -> still working, agent polls get_job
+    mcp2 = build_mcp(_client(handler({"job_id": "job_2", "result": "cancel-requested"})),
+                     can_write=True)
+    out2 = _call(mcp2, "cancel_job", job_id="job_2", confirm=True)
+    assert out2["state"] == "working" and out2["status"] == "cancel-requested"
+
+
+def test_query_metrics_joins_names_as_csv():
+    # regression: passing a list of names must serialize as ?names=a,b (one CSV
+    # param) — NOT repeated ?names=a&names=b, which FastAPI binds to a single
+    # value and silently drops the rest.
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={"run_id": "r", "series": {}})
+
+    mcp = build_mcp(_client(handler))
+    _call(mcp, "query_metrics", run_id="r", names=["train_loss", "val_loss"])
+    # exactly one names param, comma-separated (URL %-encodes the comma)
+    assert "names=train_loss" in seen["url"]
+    assert "val_loss" in seen["url"]
+    assert seen["url"].count("names=") == 1
 
 
 def test_evaluate_checkpoint_handle_links_job():

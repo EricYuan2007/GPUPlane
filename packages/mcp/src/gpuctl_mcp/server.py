@@ -254,10 +254,11 @@ def build_mcp(client: ServerClient, *, can_write: bool = True) -> FastMCP:
             raise WriteScopeError(
                 "cancel_job requires confirm=True (dangerous op — re-issue with "
                 "confirm=True after the user has agreed to cancel the run).")
-        job = await client.cancel_job(job_id)
-        state = "cancelled" if job.get("status") == "CANCELLED" else "working"
+        resp = await client.cancel_job(job_id)  # {"job_id":.., "result": <str>}
+        result = resp.get("result")  # CANCELLED | cancel-requested | SUCCEEDED | FAILED
+        state = "cancelled" if result == "CANCELLED" else "working"
         return TaskHandle(taskId=job_id, job_id=job_id, state=state,
-                          status=job.get("status"), pollIntervalMs=_GPU_POLL_MS,
+                          status=result, pollIntervalMs=_GPU_POLL_MS,
                           ttlMs=_TASK_TTL_MS,
                           next_actions=[NextAction(
                               tool="get_job", args={"job_id": job_id},
