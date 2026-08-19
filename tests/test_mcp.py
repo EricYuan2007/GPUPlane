@@ -258,3 +258,13 @@ def test_retry_job_forwards_and_returns_handle():
                 "retry_job", job_id="job_3")
     assert out["taskId"] == "job_3" and out["state"] == "working"
     assert seen["url"].endswith("/api/v1/jobs/job_3/retry")
+
+
+def test_get_job_surfaces_run_id():
+    # get_job must pass through run_id so an agent holding a job id (from
+    # submit_job's TaskHandle) can reach the run without a separate list lookup.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": "job_1", "status": "SUCCEEDED",
+                                        "run_id": "run_42"})
+    out = _call(build_mcp(_client(handler)), "get_job", job_id="job_1")
+    assert out["run_id"] == "run_42"

@@ -62,6 +62,7 @@ async def retry_job(job_id: str, ctx: AppCtx = Depends(get_ctx)) -> Job:
     if not job.status.is_terminal and job.status != JobStatus.LOST:
         raise ConflictError(f"job is {job.status}, cannot retry")
     await store.update_job_status(ctx.db, job_id, JobStatus.QUEUED,
+                                  attempt=job.attempt + 1,
                                   cancel_requested=0, finished_at=None, exit_code=None,
                                   failure_reason="")
     job = await store.get_job(ctx.db, job_id)

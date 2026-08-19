@@ -103,12 +103,14 @@ async def finish_run(run_id: str, body: RunFinishRequest, ctx: AppCtx = Depends(
 async def list_runs(
     experiment_id: str | None = Query(None),
     project_id: str | None = Query(None),
+    job_id: str | None = Query(None),
     status: str | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
     ctx: AppCtx = Depends(get_ctx),
 ) -> list[Run]:
     return await store.list_runs(ctx.db, experiment_id=experiment_id,
-                                 project_id=project_id, status=status, limit=limit)
+                                 project_id=project_id, job_id=job_id,
+                                 status=status, limit=limit)
 
 
 @router.get("/runs/{run_id}", response_model=Run, dependencies=[Depends(require("read"))])

@@ -129,6 +129,11 @@ class Job(BaseModel):
     project_id: str | None = None
     experiment_id: str | None = None
     node_id: str | None = None
+    # id of the Run produced by this job's current attempt (resolved by the
+    # store via a runs.job_id join; None for jobs that haven't run yet or when
+    # the caller didn't ask for it). Lets an agent go job -> run without a
+    # separate list_runs lookup.
+    run_id: str | None = None
     watch_dirs: list[str] = Field(default_factory=list)
     tb_dir: str | None = None
     tags: dict[str, str] = Field(default_factory=dict)

@@ -163,6 +163,7 @@ def _job_from_row(row: dict[str, Any]) -> Job:
         project_id=row["project_id"],
         experiment_id=row["experiment_id"],
         node_id=row["node_id"],
+        run_id=row.get("run_id"),  # absent unless the SELECT joins runs (None = unresolved)
         created_at=row["created_at"],
         started_at=row["started_at"],
         finished_at=row["finished_at"],
@@ -211,14 +212,18 @@ async def create_job(db: Database, spec: JobSubmit) -> Job:
 
 
 async def get_job(db: Database, job_id: str) -> Job | None:
-    row = await db.fetchone("SELECT * FROM jobs WHERE id=?", (job_id,))
+    row = await db.fetchone(
+        "SELECT *, (SELECT r.id FROM runs r WHERE r.job_id=jobs.id "
+        "ORDER BY r.created_at DESC LIMIT 1) AS run_id FROM jobs WHERE id=?",
+        (job_id,))
     return _job_from_row(row) if row else None
 
 
 async def list_jobs(
     db: Database, status: str | None = None, limit: int = 100, before: int | None = None
 ) -> list[Job]:
-    sql = "SELECT * FROM jobs"
+    sql = ("SELECT *, (SELECT r.id FROM runs r WHERE r.job_id=jobs.id "
+           "ORDER BY r.created_at DESC LIMIT 1) AS run_id FROM jobs")
     conds: list[str] = []
     params: list[Any] = []
     if status:
@@ -338,8 +343,8 @@ async def get_run_by_job(db: Database, job_id: str) -> Run | None:
 
 
 async def list_runs(db: Database, experiment_id: str | None = None,
-                    project_id: str | None = None, status: str | None = None,
-                    limit: int = 100) -> list[Run]:
+                    project_id: str | None = None, job_id: str | None = None,
+                    status: str | None = None, limit: int = 100) -> list[Run]:
     where: list[str] = []
     params: list[Any] = []
     if experiment_id:
@@ -348,6 +353,9 @@ async def list_runs(db: Database, experiment_id: str | None = None,
     if project_id:
         where.append("project_id=?")
         params.append(project_id)
+    if job_id:
+        where.append("job_id=?")
+        params.append(job_id)
     if status:
         where.append("status=?")
         params.append(status)
@@ -477,6 +485,14 @@ async def list_metric_defs(db: Database) -> list[MetricDefinition]:
 
 
 async def upsert_metric_def(db: Database, m: MetricDefinition) -> None:
+    # Enforce a single primary: setting is_primary=true clears any other primary,
+    # so the semantic layer's _primary() can't silently rank by a stale metric.
+    if m.is_primary:
+        await db.execute(
+            "UPDATE metric_definitions SET is_primary=0 "
+            "WHERE is_primary=1 AND name<>?",
+            (m.name,),
+        )
     await db.execute(
         "INSERT INTO metric_definitions (name,display_name,direction,scope,is_primary,unit,created_at)"
         " VALUES (?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET display_name=excluded.display_name,"

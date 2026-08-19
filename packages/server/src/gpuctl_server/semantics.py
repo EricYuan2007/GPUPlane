@@ -110,7 +110,7 @@ async def diagnose_run(db: Database, run_id: str) -> RunDiagnosis | None:
         convergence["best_step"] = best.get("step") if best else None
         convergence["improving"] = _is_improving(db_run=run, metric=primary_name,
                                                  direction=direction)
-        convergence["stalled"] = _is_stalled(db, run, primary_name)
+        convergence["stalled"] = _is_stalled(run, primary_name)
 
     anomalies = [
         {"type": e.type.value, "severity": e.severity.value, "message": e.message,
@@ -153,6 +153,8 @@ def _is_improving(db_run: Run, metric: str, direction: MetricDirection) -> bool 
     if not s or metric not in s.trend:
         return None
     trend = s.trend[metric]
+    if trend == "unknown":
+        return None  # too few points to judge — must NOT report False (misleads early-stop)
     if trend == "stable":
         return False
     if direction == MetricDirection.MINIMIZE:
@@ -160,20 +162,18 @@ def _is_improving(db_run: Run, metric: str, direction: MetricDirection) -> bool 
     return trend == "increasing"
 
 
-def _is_stalled(db: Database, run: Run, metric: str) -> bool:
-    """Heuristic: True if the primary metric has a best but the latest value is
-    no better than the best (relative eps) — i.e. not progressing past the best."""
+def _is_stalled(run: Run, metric: str) -> bool:
+    """Heuristic: True only if the primary metric has plateaued — the rolling-
+    window trend is flat ("stable"). A run whose latest equals its best is still
+    hitting new bests (improving), NOT stalled; short sequences (trend
+    "unknown") lack data to judge, so return False rather than cry wolf."""
     s = run.summary
-    if not s or metric not in s.best or metric not in s.latest:
+    if not s or metric not in s.best or metric not in s.trend:
         return False
-    best = s.best[metric].get("value")
-    latest = s.latest.get(metric)
-    if not _finite(best) or not _finite(latest):
+    trend = s.trend.get(metric)
+    if trend in (None, "unknown"):
         return False
-    # _finite ensured both are present and finite; make it visible to the type checker
-    assert isinstance(best, (int, float)) and isinstance(latest, (int, float))
-    # stall = latest is not better than best (within eps): no new improvement
-    return abs(latest - best) <= STALL_REL_EPS * max(abs(best), 1e-12)
+    return trend == "stable"
 
 
 async def compare_runs(db: Database, ids: list[str], metric: str | None = None) -> RunComparison:
@@ -389,9 +389,17 @@ async def explain_failure(db: Database, *, run_id: str | None = None,
 
     next_actions: list[NextAction] = []
     if job and job.status.value in ("FAILED", "CANCELLED", "LOST"):
+        # For OOM/NaN an unchanged retry reuses the job's command and fails the
+        # same way (CLAUDE.md: fix the config before retrying) — say so, so the
+        # agent doesn't burn a slot on a guaranteed-repeat failure.
+        if cause.startswith("OOM") or cause.startswith("non-finite"):
+            reason = ("retry_job ONLY after applying the suggested fix above "
+                      "(smaller batch / lower lr) — re-running unchanged fails "
+                      "the same way; or submit_job with adjusted args")
+        else:
+            reason = "retry the failed job once the cause is addressed"
         next_actions.append(NextAction(
-            tool="retry_job", args={"job_id": job.id},
-            reason="retry the failed job once the cause is addressed"))
+            tool="retry_job", args={"job_id": job.id}, reason=reason))
     if rid:
         next_actions.append(NextAction(
             tool="diagnose_run", args={"run_id": rid},

@@ -696,9 +696,138 @@ def test_semantic_explain_failure(client):
     e = client.get(f"/api/v1/runs/{rid}/failure", headers=WRITE).json()
     assert "OOM" in e["likely_cause"]
     assert any("batch size" in f.lower() for f in e["suggested_fixes"])
+    retry_na = next(a for a in e["next_actions"] if a["tool"] == "retry_job")
     assert any(a["tool"] == "retry_job" for a in e["next_actions"])
+    # bug fix: an unchanged OOM retry reuses the command and fails the same way
+    # (CLAUDE.md: fix config first) — the reason must say so, not blind-suggest retry
+    assert "unchanged" in retry_na["reason"].lower() or "fix" in retry_na["reason"].lower()
     assert any("exit_code=1" in ev for ev in e["evidence"])
 
+
+def _ctx(client):
+    """Build an AppCtx over the test client's live db (for direct SQL linkage)."""
+    from gpuctl_common.models import ServerConfig, TokenEntry
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.pubsub import PubSub
+
+    return AppCtx(config=ServerConfig(data_dir="/tmp",
+                tokens=[TokenEntry(name="a", token="t", scope="write")]),
+                db=client.app.state.ctx.db, bus=PubSub())
+
+
+def _link_run_to_job(client, job_id, run_id):
+    import asyncio
+
+    async def go():
+        await _ctx(client).db.execute(
+            "UPDATE runs SET job_id=? WHERE id=?", (job_id, run_id))
+    asyncio.run(go())
+
+
+def test_diagnose_convergence_short_improving_run_not_stalled(client):
+    """Regression (bugs _is_stalled/_is_improving): a short strictly-decreasing
+    run (latest==best, <5 pts -> trend 'unknown') must report improving=None
+    (not False) and stalled=False — it is still hitting new bests, not stalled.
+    OLD code flagged it stalled and improving=False, misleading early-stop."""
+    client.put("/api/v1/metric-definitions/eval/loss", headers=WRITE,
+               json={"name": "eval/loss", "direction": "minimize", "is_primary": True})
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": "short", "project": "p"}).json()["id"]
+    pts = [{"name": "eval/loss", "ts": 1000 + i, "value": v, "step": i}
+           for i, v in enumerate([1.13, 0.56, 0.33, 0.20])]
+    client.post(f"/api/v1/runs/{rid}/metrics:batch", headers=SDK,
+                json={"run_id": rid, "seq": 1, "points": pts})
+    conv = client.get(f"/api/v1/runs/{rid}/diagnosis", headers=WRITE).json()["convergence"]
+    assert conv["best"] == 0.20 and conv["latest"] == 0.20  # latest IS the best
+    assert conv["improving"] is None, "trend 'unknown' must yield None, not False"
+    assert conv["stalled"] is False, "latest==best on an improving run is NOT stalled"
+
+
+def test_diagnose_stalled_only_when_flat_long_run(client):
+    """Regression (_is_stalled): with >5 points a steadily improving run
+    (latest==best) is NOT stalled (trend 'decreasing'); only a flat run is."""
+    client.put("/api/v1/metric-definitions/eval/loss", headers=WRITE,
+               json={"name": "eval/loss", "direction": "minimize", "is_primary": True})
+
+    def seed(name, vals):
+        rid = client.post("/api/v1/runs", headers=SDK, json={"name": name, "project": "p"}).json()["id"]
+        pts = [{"name": "eval/loss", "ts": 1000 + i, "value": v, "step": i}
+               for i, v in enumerate(vals)]
+        client.post(f"/api/v1/runs/{rid}/metrics:batch", headers=SDK,
+                    json={"run_id": rid, "seq": 1, "points": pts})
+        return rid
+
+    flat = seed("flat", [0.20] * 8)          # trend 'stable' -> stalled True
+    dec = seed("dec", [1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3])  # decreasing, latest==best
+
+    cf = client.get(f"/api/v1/runs/{flat}/diagnosis", headers=WRITE).json()["convergence"]
+    cd = client.get(f"/api/v1/runs/{dec}/diagnosis", headers=WRITE).json()["convergence"]
+    assert cf["stalled"] is True, "flat plateau -> stalled"
+    assert cd["stalled"] is False, "still decreasing (latest==best) -> NOT stalled"
+    assert cd["improving"] is True
+
+
+def test_list_runs_filters_by_job_id(client):
+    """Regression (bug): GET /runs?job_id= was silently ignored, returning all
+    runs — agents mapping job->run got the wrong run. Now it filters."""
+    j1 = client.post("/api/v1/jobs", headers=WRITE, json={"name": "j1", "command": ["true"]}).json()
+    j2 = client.post("/api/v1/jobs", headers=WRITE, json={"name": "j2", "command": ["true"]}).json()
+    r1 = client.post("/api/v1/runs", headers=SDK, json={"name": "r1", "project": "p"}).json()["id"]
+    r2 = client.post("/api/v1/runs", headers=SDK, json={"name": "r2", "project": "p"}).json()["id"]
+    _link_run_to_job(client, j1["id"], r1)
+    _link_run_to_job(client, j2["id"], r2)
+
+    got = client.get(f"/api/v1/runs?job_id={j1['id']}", headers=WRITE).json()
+    assert [r["id"] for r in got] == [r1], "job_id filter must return only that job's run"
+    all_ids = {r["id"] for r in client.get("/api/v1/runs?limit=50", headers=WRITE).json()}
+    assert {r1, r2} <= all_ids
+
+
+def test_metric_def_single_primary_enforced(client):
+    """Regression: setting a new is_primary=true used to leave the old one primary
+    too, so _primary silently picked an arbitrary metric. Now PUT clears others."""
+    client.put("/api/v1/metric-definitions/a", headers=WRITE,
+               json={"name": "a", "direction": "maximize", "is_primary": True})
+    client.put("/api/v1/metric-definitions/b", headers=WRITE,
+               json={"name": "b", "direction": "minimize", "is_primary": True})
+    defs = client.get("/api/v1/metric-definitions", headers=WRITE).json()
+    primaries = [d for d in defs if d["is_primary"]]
+    assert len(primaries) == 1 and primaries[0]["name"] == "b"
+
+
+def test_get_job_returns_run_id(client):
+    """Regression: Job had no run_id, so an agent with a job id (from submit_job's
+    TaskHandle) could not reach the run without a separate list. get_job now joins
+    runs and returns run_id."""
+    job = client.post("/api/v1/jobs", headers=WRITE, json={"name": "j", "command": ["true"]}).json()
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": "r", "project": "p"}).json()["id"]
+    _link_run_to_job(client, job["id"], rid)
+    got = client.get(f"/api/v1/jobs/{job['id']}", headers=WRITE).json()
+    assert got["run_id"] == rid
+    # a job with no run -> None, not a crash
+    lone = client.post("/api/v1/jobs", headers=WRITE, json={"name": "lone", "command": ["true"]}).json()
+    assert client.get(f"/api/v1/jobs/{lone['id']}", headers=WRITE).json()["run_id"] is None
+
+
+def test_retry_increments_attempt(client):
+    """Regression: retry_job re-queued but did not bump `attempt`, so the retry
+    count was invisible. Now each retry increments attempt."""
+    import asyncio
+
+    from gpuctl_common.enums import JobStatus
+    from gpuctl_server import store
+
+    job = client.post("/api/v1/jobs", headers=WRITE, json={"name": "j", "command": ["true"]}).json()
+
+    async def fail():
+        await store.update_job_status(_ctx(client).db, job["id"], JobStatus.FAILED,
+                                      exit_code=1, finished_at=1_000_000)
+    asyncio.run(fail())
+
+    r1 = client.post(f"/api/v1/jobs/{job['id']}/retry", headers=WRITE).json()
+    assert r1["attempt"] == 1, "first retry -> attempt 1"
+    asyncio.run(fail())  # re-fail to allow a second retry
+    r2 = client.post(f"/api/v1/jobs/{job['id']}/retry", headers=WRITE).json()
+    assert r2["attempt"] == 2, "second retry -> attempt 2"
 
 
 def test_finalize_job_retry_classification(tmp_path):
