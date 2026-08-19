@@ -449,9 +449,19 @@ def test_evaluation_job_and_checkpoint_recommendation(client):
     job = client.get(f"/api/v1/jobs/{e1['job_id']}", headers=WRITE).json()
     assert job["type"] == "EVALUATE"
     assert job["env"]["GPUCTL_EVAL_CHECKPOINT"] == "/tmp/ck-10"
-    # round-5 L2: eval job name must be run-aware (eval:<run>:step<N>) so
-    # list_jobs can tell runs apart — the old "eval-10" collided across runs.
-    assert job["name"] == "eval:tr:step10", job["name"]
+    # round-5 L2 + round-7 B1: eval job name must be run-aware (eval:<run>:step<N>)
+    # AND carry an eval short-id suffix so repeat evals of the same checkpoint
+    # get distinct names (the old "eval-10" collided across runs; a run-attempt-
+    # only suffix still collided on repeat evals of one step).
+    import re
+    assert re.fullmatch(r"eval:tr:step10:[0-9A-Z]{8}", job["name"]), job["name"]
+
+    # round-7 B1: a second eval of the SAME checkpoint must get a distinct job
+    # name (the eval short-id suffix differs), so list_jobs can disambiguate.
+    e3 = client.post(f"/api/v1/checkpoints/{ck['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s2"}).json()
+    j3 = client.get(f"/api/v1/jobs/{e3['job_id']}", headers=WRITE).json()
+    assert j3["name"] != job["name"], (j3["name"], job["name"])
 
     # unknown checkpoint -> 404
     assert client.post("/api/v1/checkpoints/ckpt_nope/evaluations", headers=WRITE,
@@ -872,6 +882,21 @@ def test_get_best_checkpoint_tie_prefers_healthy_run(client):
     assert rec["run_id"] == a
     # the tie is surfaced so an agent can see the overfit run was tied
     assert cb["id"] in rec.get("tied_checkpoint_ids", []), rec
+    assert rec["source"] == "evaluation", rec  # eval path, not training fallback
+
+
+def test_get_best_checkpoint_marks_training_fallback_source(client):
+    """Regression (round-7 B3): when get_best_checkpoint falls back to the
+    training-run best (no SUCCEEDED checkpoint eval), the result must say so
+    via source='training_fallback' — otherwise a researcher could mistake an
+    in-training value for a heldout one."""
+    rid = _seed_semantic_run(client, "nofallback", [0.10, 0.30, 0.50, 0.91])
+    # checkpoint at the best step (3) so the training-best fallback resolves
+    client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                json={"path": f"/tmp/{rid}-3", "step": 3}).json()
+    rec = client.get(f"/api/v1/checkpoints:recommend?run_id={rid}", headers=WRITE).json()
+    assert rec["source"] == "training_fallback", rec
+    assert rec["value"] == 0.91  # training-run best, not a heldout eval
 
 
 def _ctx(client):
@@ -896,9 +921,10 @@ def _link_run_to_job(client, job_id, run_id):
 
 def test_diagnose_convergence_short_improving_run_not_stalled(client):
     """Regression (bugs _is_stalled/_is_improving): a short strictly-decreasing
-    run (latest==best, <5 pts -> trend 'unknown') must report improving=None
-    (not False) and stalled=False — it is still hitting new bests, not stalled.
-    OLD code flagged it stalled and improving=False, misleading early-stop."""
+    run (latest==best) must NOT be flagged stalled. round-7 B2/L1: the trend
+    threshold was lowered 5->4, so a 4-point strictly-decreasing series now
+    reports trend 'decreasing' -> improving=True (still hitting new bests),
+    stalled=False. (Previously <5 pts -> 'unknown' -> improving=None.)"""
     client.put("/api/v1/metric-definitions/eval/loss", headers=WRITE,
                json={"name": "eval/loss", "direction": "minimize", "is_primary": True})
     rid = client.post("/api/v1/runs", headers=SDK, json={"name": "short", "project": "p"}).json()["id"]
@@ -908,8 +934,23 @@ def test_diagnose_convergence_short_improving_run_not_stalled(client):
                 json={"run_id": rid, "seq": 1, "points": pts})
     conv = client.get(f"/api/v1/runs/{rid}/diagnosis", headers=WRITE).json()["convergence"]
     assert conv["best"] == 0.20 and conv["latest"] == 0.20  # latest IS the best
-    assert conv["improving"] is None, "trend 'unknown' must yield None, not False"
+    assert conv["improving"] is True, "4-pt strictly-decreasing (minimize) is improving"
     assert conv["stalled"] is False, "latest==best on an improving run is NOT stalled"
+
+
+def test_diagnose_3pt_series_still_unknown(client):
+    """Complement to the 4-pt case: a 3-point series is still below the trend
+    threshold (4) -> 'unknown' -> improving=None. Guards the lower bound of
+    the round-7 B2/L1 threshold change so we don't over-judge tiny series."""
+    client.put("/api/v1/metric-definitions/eval/loss", headers=WRITE,
+               json={"name": "eval/loss", "direction": "minimize", "is_primary": True})
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": "tiny", "project": "p"}).json()["id"]
+    pts = [{"name": "eval/loss", "ts": 1000 + i, "value": v, "step": i}
+           for i, v in enumerate([1.13, 0.56, 0.33])]
+    client.post(f"/api/v1/runs/{rid}/metrics:batch", headers=SDK,
+                json={"run_id": rid, "seq": 1, "points": pts})
+    conv = client.get(f"/api/v1/runs/{rid}/diagnosis", headers=WRITE).json()["convergence"]
+    assert conv["improving"] is None, "<4 pts -> trend 'unknown' -> improving=None"
 
 
 def test_diagnose_stalled_only_when_flat_long_run(client):

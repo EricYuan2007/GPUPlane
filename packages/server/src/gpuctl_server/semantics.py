@@ -377,7 +377,8 @@ async def get_best_checkpoint(
                                         run_id=best_ev.run_id or "",
                                         step=ckpt.step if ckpt else None,
                                         value=best_ev.metrics[primary_name],
-                                        tied_checkpoint_ids=tied)
+                                        tied_checkpoint_ids=tied,
+                                        source="evaluation")
 
     # 2. fallback: training-run best metric value (must have a checkpoint at that step)
     best_fb: tuple[float, str, str, int | None] | None = None
@@ -395,7 +396,8 @@ async def get_best_checkpoint(
         return None
     v, ckpt_id, rid, step = best_fb
     return CheckpointRecommendation(metric=primary_name, direction=direction,
-                                    checkpoint_id=ckpt_id, run_id=rid, step=step, value=v)
+                                    checkpoint_id=ckpt_id, run_id=rid, step=step, value=v,
+                                    source="training_fallback")
 
 
 async def explain_failure(db: Database, *, run_id: str | None = None,

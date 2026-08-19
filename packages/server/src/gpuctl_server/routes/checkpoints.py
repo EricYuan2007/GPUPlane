@@ -137,8 +137,15 @@ async def create_evaluation(ckpt_id: str, body: EvaluationCreateRequest,
     # across runs — every run has a step-10 eval).
     run_label = (train_run.name if train_run and train_run.name else ckpt.run_id)[:24]
     step_label = ckpt.step if ckpt.step is not None else ckpt.id[:8]
+    # run-aware + eval-short-id name so list_jobs can tell runs apart AND
+    # disambiguate repeat evals of the same checkpoint (round-5 L2 + round-7
+    # B1: the old "eval-<step>" collided across runs; carrying only the
+    # training run's attempt left repeat evals of one step colliding too).
+    # use the ULID's random tail ([-8:]) — the time-prefix [5:13] collides for
+    # two evals created in the same millisecond.
+    eval_name = f"eval:{run_label}:step{step_label}:{eval_id[-8:]}"
     spec = JobSubmit(
-        name=f"eval:{run_label}:step{step_label}",
+        name=eval_name,
         command=body.command,
         working_dir=working_dir,
         env={**body.env,
