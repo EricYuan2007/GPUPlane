@@ -102,26 +102,28 @@ async def diagnose_run(db: Database, run_id: str) -> RunDiagnosis | None:
     direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
 
     convergence: dict[str, Any] = {}
-    overfit = False
     if primary_name and s:
         convergence["trend"] = s.trend.get(primary_name)
         convergence["latest"] = s.latest.get(primary_name)
         best = s.best.get(primary_name)
         convergence["best"] = best.get("value") if best else None
-        train_best_step = best.get("step") if best else None
-        convergence["best_step"] = train_best_step
+        convergence["best_step"] = best.get("step") if best else None
         convergence["improving"] = _is_improving(db_run=run, metric=primary_name,
                                                  direction=direction)
         convergence["stalled"] = _is_stalled(run, primary_name)
-        # heldout-eval lens (checkpoint evaluations): separate from training-time
-        # metrics above; surfaces overfit when eval peaked earlier than training.
+        # heldout-eval lens (checkpoint evaluations), separate from the
+        # in-training stream above. Surfaced as DATA for the agent to reason
+        # about overfit / early-stop. We deliberately do NOT auto-emit an
+        # OVERFITTING warning here: a correct overfit signal needs a
+        # train-trajectory-vs-eval-trajectory comparison (short-series-safe),
+        # which belongs in the EventDetector — not a brittle
+        # eval_best_step < best_step heuristic, which false-positives on healthy
+        # runs whose eval merely peaked early and false-negatives when the
+        # in-training eval stream itself degrades (round-5 sim5 finding H1).
         ev = await _best_eval(db, run_id, primary_name, direction)
         if ev is not None:
             convergence["eval_best"] = ev["value"]
             convergence["eval_best_step"] = ev["step"]
-            if (ev["step"] is not None and train_best_step is not None
-                    and ev["step"] < train_best_step):
-                overfit = True
 
     anomalies = [
         {"type": e.type.value, "severity": e.severity.value, "message": e.message,
@@ -149,15 +151,6 @@ async def diagnose_run(db: Database, run_id: str) -> RunDiagnosis | None:
             reason="OOM detected — get a structured failure explanation"))
 
     health_warnings: list[dict[str, Any]] = list(s.health.get("warnings", []) if s else [])
-    if overfit:
-        health_warnings.append({
-            "type": "OVERFITTING", "severity": "warning", "ts": None,
-            "message": "heldout eval peaked earlier than the training best — "
-                       "prefer the eval-best checkpoint, not the last one",
-        })
-        next_actions.append(NextAction(
-            tool="get_best_checkpoint", args={"run_id": run_id, "metric": primary_name},
-            reason="heldout eval peaked earlier than training — keep the eval-best checkpoint, not the last"))
 
     return RunDiagnosis(
         run_id=run_id, name=run.name, status=s.status if s else run.status,

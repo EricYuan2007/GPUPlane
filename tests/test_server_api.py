@@ -751,12 +751,17 @@ def test_compare_runs_prefers_eval_over_training_best(client):
     assert r2_entry["best"] == 0.85 and r2_entry["is_best"]
 
 
-def test_diagnose_run_surfaces_eval_and_overfit(client):
-    """Regression (Fix D): diagnose_run reported only training-time convergence
-    (best/best_step/improving/stalled) and was blind to heldout checkpoint
-    evaluations — it would say best_step=3 while get_best_checkpoint pointed at
-    step 1 (the eval-best). It must surface eval_best/eval_best_step and emit an
-    overfit health warning when heldout eval peaked earlier than training."""
+def test_diagnose_run_surfaces_eval_best_fields_no_auto_overfit(client):
+    """Regression (Fix D, revised round 5): diagnose_run must surface the
+    heldout-eval lens (eval_best/eval_best_step) alongside the training lens
+    so the agent can reason about overfit / early-stop. It must NOT auto-emit
+    an OVERFITTING warning from a brittle eval_best_step < best_step heuristic
+    — that false-positives on healthy runs whose eval peaked early and
+    false-negatives when the in-training eval stream itself degrades (a
+    correct signal needs train-vs-eval trajectory comparison, deferred to the
+    EventDetector). Here a healthy-ish run has training best 0.91 @ step 3 and
+    heldout eval best 0.95 @ step 1: the fields are surfaced, no spurious
+    overfit warning fires."""
     import asyncio
 
     from gpuctl_common.models import ServerConfig, TokenEntry
@@ -764,8 +769,8 @@ def test_diagnose_run_surfaces_eval_and_overfit(client):
     from gpuctl_server.gateway import _attach_eval_result
     from gpuctl_server.pubsub import PubSub
 
-    # training keeps improving to step 3 (best 0.91 @ step 3), but heldout eval
-    # peaked at step 1 (0.95) then fell to 0.70 at step 3 — classic overfit.
+    # training keeps improving to step 3 (best 0.91 @ step 3), heldout eval
+    # peaked at step 1 (0.95) then fell to 0.70 at step 3.
     rid = _seed_semantic_run(client, "overfit", [0.10, 0.50, 0.70, 0.91])
 
     def ckpt(step):
@@ -789,15 +794,14 @@ def test_diagnose_run_surfaces_eval_and_overfit(client):
     conv = d["convergence"]
     # training lens unchanged
     assert conv["best"] == 0.91 and conv["best_step"] == 3
-    # heldout-eval lens now surfaced
+    # heldout-eval lens surfaced as DATA for the agent to reason with
     assert conv["eval_best"] == 0.95 and conv["eval_best_step"] == 1
-    # overfit warning + a next_action pointing at the eval-best checkpoint
-    assert any(w.get("type") == "OVERFITTING"
-               or "overfit" in w.get("message", "").lower()
-               for w in d["health_warnings"])
-    assert any(a["tool"] == "get_best_checkpoint"
-               and ("overfit" in a["reason"].lower() or "eval-best" in a["reason"].lower())
-               for a in d["next_actions"])
+    # NO spurious auto-overfit warning (the brittle heuristic was removed;
+    # correct detection is the EventDetector's job, not a step-compare)
+    assert not any(w.get("type") == "OVERFITTING"
+                   or "overfit" in w.get("message", "").lower()
+                   for w in d["health_warnings"]), \
+        "diagnose_run must not auto-emit a brittle OVERFITTING warning"
 
 
 def _ctx(client):
