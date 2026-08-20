@@ -13,6 +13,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default="./data")
     ap.add_argument("--batch-size", type=int, default=512)
+    # Kept as an explicit no-op selector so the executable matches the
+    # analyze-results skill's documented `eval.py --suite heldout` contract.
+    ap.add_argument("--suite", default="heldout")
     args = ap.parse_args()
 
     import torch
