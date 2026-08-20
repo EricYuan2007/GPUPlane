@@ -30,12 +30,17 @@ class ServerClient:
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._server_url = server_url
         self._token = token
-        self._client = httpx.AsyncClient(
-            base_url=server_url, transport=transport, timeout=30.0,
-            headers={"Authorization": f"Bearer {token}"})
+        self._transport = transport
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        """Compatibility no-op: request clients are scoped to one call.
+
+        FastMCP performs its startup scope probe with ``asyncio.run`` and then
+        serves requests on Uvicorn's event loop.  Keeping one AsyncClient across
+        those loops can retain loop-bound connections and fail later with
+        ``Event loop is closed``.  Per-request clients keep the adapter safely
+        stateless across transports and concurrent request loops.
+        """
 
     # -- low-level ----------------------------------------------------------
 
@@ -46,7 +51,13 @@ class ServerClient:
         return await self._req("POST", path, json=body)
 
     async def _req(self, method: str, path: str, **kwargs: Any) -> Any:
-        r = await self._client.request(method, f"{API}{path}", **kwargs)
+        async with httpx.AsyncClient(
+            base_url=self._server_url,
+            transport=self._transport,
+            timeout=30.0,
+            headers={"Authorization": f"Bearer {self._token}"},
+        ) as client:
+            r = await client.request(method, f"{API}{path}", **kwargs)
         if r.status_code >= 400:
             try:
                 err = r.json().get("error", {})

@@ -472,6 +472,12 @@ async def explain_failure(db: Database, *, run_id: str | None = None,
         if cause == "unknown":
             cause = job.failure_reason
 
+    if job and job.status.value in ("FAILED", "CANCELLED") and not fixes:
+        fixes.append(
+            "inspect the stderr log and correct the command, working directory, "
+            "dependencies, or inputs before starting another run"
+        )
+
     next_actions: list[NextAction] = []
     if job and job.status.value in ("FAILED", "CANCELLED", "LOST"):
         if cause.startswith("OOM") or cause.startswith("non-finite"):
@@ -483,10 +489,15 @@ async def explain_failure(db: Database, *, run_id: str | None = None,
                 args={"command": job.command, "working_dir": job.working_dir},
                 reason="start a new run with the fix applied (e.g. halve batch) — "
                        "retry_job reuses this command and re-fails identically"))
-        else:
+        elif lost:
             next_actions.append(NextAction(
                 tool="retry_job", args={"job_id": job.id},
-                reason="retry the failed job once the cause is addressed"))
+                reason="retry after the agent host and control-plane connection are healthy"))
+        else:
+            next_actions.append(NextAction(
+                tool="tail_logs", args={"job_id": job.id, "stream": "stderr", "tail": 200},
+                reason="inspect the concrete failure before changing the command; an unchanged "
+                       "retry is likely to fail identically"))
     if rid:
         next_actions.append(NextAction(
             tool="diagnose_run", args={"run_id": rid},

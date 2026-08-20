@@ -7,7 +7,7 @@ import posixpath
 from fastapi import APIRouter, Depends, Query
 
 from gpuctl_common.enums import EventSeverity, EventType, JobType
-from gpuctl_common.errors import NotFoundError, ValidationError
+from gpuctl_common.errors import ConflictError, NotFoundError, ValidationError
 from gpuctl_common.ids import new_id
 from gpuctl_common.models import (
     Checkpoint,
@@ -51,12 +51,13 @@ async def register_checkpoint(run_id: str, body: CheckpointRegisterRequest,
     ckpt = Checkpoint(id=new_id("ckpt"), run_id=run_id, step=body.step, epoch=body.epoch,
                       path=path, size_bytes=body.size_bytes, fingerprint=body.fingerprint,
                       metadata=body.metadata, created_at=now_ms())
-    ckpt = await store.upsert_checkpoint(ctx.db, ckpt)
+    ckpt, created = await store.upsert_checkpoint(ctx.db, ckpt)
     await summary.attach_checkpoint_to_best(ctx.db, run_id, body.step, ckpt.id)
-    await detector.emit(ctx.db, ctx.bus, Event(
-        type=EventType.CHECKPOINT_CREATED, severity=EventSeverity.INFO, run_id=run_id,
-        step=body.step, message=f"Checkpoint registered: {path}",
-        context={"checkpoint_id": ckpt.id, "size_bytes": body.size_bytes}))
+    if created:
+        await detector.emit(ctx.db, ctx.bus, Event(
+            type=EventType.CHECKPOINT_CREATED, severity=EventSeverity.INFO, run_id=run_id,
+            step=body.step, message=f"Checkpoint registered: {path}",
+            context={"checkpoint_id": ckpt.id, "size_bytes": body.size_bytes}))
     return ckpt
 
 
@@ -121,6 +122,14 @@ async def create_evaluation(ckpt_id: str, body: EvaluationCreateRequest,
     ckpt = await store.get_checkpoint(ctx.db, ckpt_id)
     if ckpt is None:
         raise NotFoundError(f"checkpoint {ckpt_id} not found")
+    owners = await store.checkpoint_path_owners(ctx.db, ckpt.path)
+    conflicting = [o for o in owners if o["run_id"] != ckpt.run_id]
+    if conflicting:
+        raise ConflictError(
+            "checkpoint path is shared by multiple runs and may have been overwritten; "
+            "use a run-scoped immutable checkpoint path before evaluation",
+            details={"path": ckpt.path, "owners": owners},
+        )
     train_run = await store.get_run(ctx.db, ckpt.run_id)
     # default to the training job's context: eval usually wants the same GPU
     # shape and the same working tree (the eval script lives next to train.py)

@@ -10,12 +10,13 @@ server).
 
 | category | tools |
 |----------|-------|
-| observe (read) | `list_nodes` `get_node_status` `list_jobs` `get_job` `get_run_summary` `query_metrics` `tail_logs` `list_events` `list_checkpoints` `list_evaluations` |
+| observe (read) | `list_nodes` `get_node_status` `list_jobs` `get_job` `get_run_summary` `query_metrics` `tail_logs` `list_events` `list_checkpoints` `list_evaluations` `list_metric_definitions` |
 | control (write) | `submit_job` `cancel_job` `retry_job` `evaluate_checkpoint` |
 | semantic (read) | `diagnose_run` `compare_runs` `compare_checkpoints` `get_best_checkpoint` `explain_failure` |
 
-Read tools are open to any read-scope token; write tools require a write-scope
-token (checked at startup via `GET /auth/whoami`).
+The streamable-HTTP endpoint requires the same Bearer token that the adapter
+forwards to the server. Read tools accept a read-scope token; write tools require
+a write-scope token (checked at startup via `GET /auth/whoami`).
 
 Long-running ops (`submit_job`, `evaluate_checkpoint`, `cancel_job`) return an
 **application-layer task handle** `{taskId, job_id, state, ttlMs,

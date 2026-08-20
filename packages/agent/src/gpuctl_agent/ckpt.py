@@ -180,15 +180,33 @@ class CkptWatcher:
                      w.run_id, key, step, total)
 
     def _iter_candidates(self, d: Path):
-        try:
-            entries = list(d.iterdir())
-        except OSError:
-            return
-        for e in entries:
-            if e.name.endswith(SKIP_SUFFIXES):
+        """Yield checkpoint artifacts below a configured watch root.
+
+        Per-run artifact isolation adds one directory level
+        (``checkpoints/<run-id>/checkpoint-N``).  Stop descending after a
+        checkpoint directory is found so its model files are not registered as
+        separate checkpoints.
+        """
+        pending = [d]
+        while pending:
+            root = pending.pop()
+            try:
+                entries = list(root.iterdir())
+            except OSError:
                 continue
-            if e.is_dir() and STEP_DIR_RE.search(e.name) or e.is_file() and e.suffix.lower() in FILE_EXTS:
-                yield e
+            for e in entries:
+                if e.name.endswith(SKIP_SUFFIXES):
+                    continue
+                try:
+                    if e.is_dir():
+                        if STEP_DIR_RE.search(e.name):
+                            yield e
+                        elif not e.is_symlink():
+                            pending.append(e)
+                    elif e.is_file() and e.suffix.lower() in FILE_EXTS:
+                        yield e
+                except OSError:
+                    continue
 
     def _stat_of(self, p: Path) -> tuple[int, float]:
         if p.is_file():

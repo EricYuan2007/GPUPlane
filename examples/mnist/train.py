@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import time
 from pathlib import Path
 
@@ -28,10 +29,14 @@ def main() -> None:
     from torch.utils.tensorboard import SummaryWriter
     from torchvision import datasets, transforms
 
+    run_id = ""
     try:
         from gpuctl import run
-        run.init(project="examples", experiment="mnist",
-                 config={"epochs": args.epochs, "batch_size": args.batch_size, "lr": args.lr})
+        run_id = run.init(
+            project="examples",
+            experiment="mnist",
+            config={"epochs": args.epochs, "batch_size": args.batch_size, "lr": args.lr},
+        ) or ""
     except ImportError:
         run = None
 
@@ -53,9 +58,16 @@ def main() -> None:
     ).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr)
 
-    ckpt_dir = Path("checkpoints")
-    ckpt_dir.mkdir(exist_ok=True)
-    writer = SummaryWriter(log_dir=f"runs/mnist-{int(time.time())}")
+    # Jobs share their working tree, so every mutable artifact must be scoped to
+    # the injected run id.  A fixed `checkpoints/checkpoint-N` path lets a later
+    # experiment overwrite an earlier run's supposedly immutable checkpoint.
+    artifact_scope = run_id or f"local-{os.getpid()}-{int(time.time())}"
+    ckpt_dir = Path("checkpoints") / artifact_scope
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    # Inside GPUPlane the SDK is the metric source.  Bare local runs still emit
+    # TensorBoard.  Logging the same scalar through both sources duplicates one
+    # semantic point at the same (metric, step).
+    writer = None if run_id else SummaryWriter(log_dir=f"runs/{artifact_scope}")
 
     step = 0
     for epoch in range(1, args.epochs + 1):
@@ -69,7 +81,8 @@ def main() -> None:
             opt.step()
             step += 1
             if step % 20 == 0:
-                writer.add_scalar("train/loss", loss.item(), step)
+                if writer:
+                    writer.add_scalar("train/loss", loss.item(), step)
                 if run:
                     run.log({"train/loss": loss.item(), "lr": args.lr}, step=step, epoch=epoch)
             if args.sleep:
@@ -86,8 +99,9 @@ def main() -> None:
                 correct += (logits.argmax(1) == y).sum().item()
                 total += y.numel()
         acc = correct / total
-        writer.add_scalar("eval/accuracy", acc, step)
-        writer.add_scalar("eval/loss", val_loss / total, step)
+        if writer:
+            writer.add_scalar("eval/accuracy", acc, step)
+            writer.add_scalar("eval/loss", val_loss / total, step)
         if run:
             run.log({"eval/accuracy": acc, "eval/loss": val_loss / total}, step=step, epoch=epoch)
         print(f"epoch {epoch}: val_loss={val_loss / total:.4f} acc={acc:.4f}", flush=True)
@@ -99,7 +113,8 @@ def main() -> None:
         if run:
             run.log_checkpoint(ckpt_path, step=step, epoch=epoch)
 
-    writer.close()
+    if writer:
+        writer.close()
     if run:
         run.finish("SUCCEEDED")
 

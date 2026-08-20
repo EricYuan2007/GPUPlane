@@ -33,6 +33,7 @@ def client(tmp_path):
 def test_health_open(client):
     r = client.get("/api/v1/health")
     assert r.status_code == 200
+    assert r.json()["version"] == "0.3.0"
 
 
 def test_auth_required(client):
@@ -101,6 +102,19 @@ def test_sdk_run_lifecycle(client):
     assert r.status_code == 200
     ck = client.get(f"/api/v1/runs/{rid}/checkpoints", headers=WRITE).json()
     assert len(ck) == 1 and ck[0]["step"] == 2
+
+    # SDK + filesystem watcher can replay the same artifact.  The stored row
+    # and its lifecycle event must both remain singular.
+    replay = client.post(
+        f"/api/v1/runs/{rid}/checkpoints",
+        headers=SDK,
+        json={"path": "/tmp/ckpt-2", "step": 2, "size_bytes": 123},
+    ).json()
+    assert replay["id"] == ck[0]["id"]
+    ck_events = client.get(
+        f"/api/v1/events?run_id={rid}&type=CHECKPOINT_CREATED", headers=WRITE
+    ).json()
+    assert len(ck_events) == 1
 
     r = client.post(f"/api/v1/runs/{rid}/events", headers=SDK, json={"message": "phase-1-done", "step": 2})
     assert r.status_code == 200
@@ -490,6 +504,36 @@ def test_evaluation_job_and_checkpoint_recommendation(client):
     assert rec["metric"] == "acc" and rec["direction"] == "maximize"
 
 
+def test_evaluation_rejects_checkpoint_path_shared_across_runs(client):
+    """A physical path is mutable; two logical owners make evaluation unsafe."""
+    r1 = client.post("/api/v1/runs", headers=SDK, json={"name": "one"}).json()
+    r2 = client.post("/api/v1/runs", headers=SDK, json={"name": "two"}).json()
+    shared = "/tmp/shared/checkpoint-10"
+    c1 = client.post(
+        f"/api/v1/runs/{r1['id']}/checkpoints",
+        headers=SDK,
+        json={"path": shared, "step": 10, "fingerprint": "old"},
+    ).json()
+    client.post(
+        f"/api/v1/runs/{r2['id']}/checkpoints",
+        headers=SDK,
+        json={"path": shared, "step": 10, "fingerprint": "new"},
+    )
+
+    response = client.post(
+        f"/api/v1/checkpoints/{c1['id']}/evaluations",
+        headers=WRITE,
+        json={"command": ["python", "evaluate.py"]},
+    )
+
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "conflict"
+    assert "run-scoped" in error["message"]
+    assert error["details"]["path"] == shared
+    assert {o["run_id"] for o in error["details"]["owners"]} == {r1["id"], r2["id"]}
+
+
 def test_metric_definition_hierarchical_name(client):
     """Metrics are conventionally namespaced ("train/loss") — the PUT route
     must accept slashes ({name:path}), percent-encoded or raw."""
@@ -719,6 +763,43 @@ def test_semantic_explain_failure(client):
     assert submit_na["args"]["working_dir"] == "/tmp"
     assert "re-fails" in submit_na["reason"].lower() or "fix" in submit_na["reason"].lower()
     assert any("exit_code=1" in ev for ev in e["evidence"])
+
+
+def test_generic_failure_does_not_blind_retry(client):
+    """Unknown deterministic failures need log inspection, not unchanged retry."""
+    import asyncio
+
+    from gpuctl_common.enums import JobStatus
+    from gpuctl_server import store
+
+    job = client.post(
+        "/api/v1/jobs",
+        headers=WRITE,
+        json={"name": "bad-command", "command": ["python", "missing.py"], "working_dir": "/tmp"},
+    ).json()
+    run = client.post("/api/v1/runs", headers=SDK, json={"name": "bad-run"}).json()
+
+    async def seed():
+        db = client.app.state.ctx.db
+        await db.execute("UPDATE runs SET job_id=? WHERE id=?", (job["id"], run["id"]))
+        await store.update_job_status(
+            db,
+            job["id"],
+            JobStatus.FAILED,
+            exit_code=2,
+            failure_reason="EXIT_CODE_2",
+            finished_at=1_000_000,
+        )
+        await store.append_logs_once(db, job["id"], "stderr", 0, ["missing.py: no such file"])
+
+    asyncio.run(seed())
+    client.post(f"/api/v1/runs/{run['id']}/finish", headers=SDK, json={"status": "FAILED"})
+
+    explanation = client.get(f"/api/v1/runs/{run['id']}/failure", headers=WRITE).json()
+    assert explanation["suggested_fixes"]
+    assert not any(a["tool"] == "retry_job" for a in explanation["next_actions"])
+    tail = next(a for a in explanation["next_actions"] if a["tool"] == "tail_logs")
+    assert tail["args"] == {"job_id": job["id"], "stream": "stderr", "tail": 200}
 
 
 def test_compare_runs_prefers_eval_over_training_best(client):

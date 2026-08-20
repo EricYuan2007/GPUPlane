@@ -56,7 +56,10 @@ def serve(
     host = host or cfg.host
     port = port or cfg.port
     can_write = _resolve_can_write(client)
-    mcp = build_mcp(client, can_write=can_write)
+    # The HTTP adapter is itself a write-capable boundary.  Require the same
+    # bearer token it forwards upstream so a local process cannot inherit the
+    # adapter's authority merely by reaching its port.
+    mcp = build_mcp(client, can_write=can_write, auth_token=cfg.token)
     typer.echo(f"gpuctl-mcp streamable-http on http://{host}:{port}{cfg.path} "
                f"-> {cfg.server_url}", err=True)
     mcp.run(transport="streamable-http", host=host, port=port,
