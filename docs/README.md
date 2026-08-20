@@ -15,7 +15,8 @@
 | [05-v0.1-acceptance.md](05-v0.1-acceptance.md) | v0.1 真机验收记录（WSL2 + RTX 5090）：M1–M5 逐项证据 | ✅ v0.1 验收通过（2026-08-18） |
 | [06-deep-testing.md](06-deep-testing.md) | 深度测试报告：20 个已修 bug、多代理探测结论、接受的 WEIRD | ✅ 完成（2026-08-18） |
 | [07-v0.2-acceptance.md](07-v0.2-acceptance.md) | v0.2 真机验收记录：评估→推荐→推送全链路证据与顺带修复 | ✅ v0.2 验收通过（2026-08-18） |
-| [08-v0.3-acceptance.md](08-v0.3-acceptance.md) | v0.3 真机验收记录：MCP（19 工具）+ 语义层 + skills，自然语言驱动 submit→monitor→compare→recommend 全链路 | ✅ v0.3 验收通过（2026-08-19） |
+| [08-v0.3-acceptance.md](08-v0.3-acceptance.md) | v0.3 真机验收记录：MCP（20 工具）+ 语义层 + skills，自然语言驱动 submit→monitor→compare→recommend 全链路 | ✅ v0.3 验收通过（2026-08-19） |
+| [09-v0.3-release-acceptance.md](09-v0.3-release-acceptance.md) | v0.3 发布验收：CI、版本统一、前端 E2E、MCP 并发/鉴权，以及 GPT-5.6 Luna 原生 MCP 真机研究闭环 | ✅ 发布验收通过（2026-08-20） |
 
 ## 原始输入
 
