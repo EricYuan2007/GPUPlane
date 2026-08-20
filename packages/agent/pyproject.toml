@@ -1,6 +1,6 @@
 [project]
 name = "gpuctl-agent"
-version = "0.1.0"
+version = "0.3.0"
 description = "GPUPlane node agent (monitor, runner, log collector, TB adapter)"
 requires-python = ">=3.12"
 dependencies = [

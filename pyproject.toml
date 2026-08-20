@@ -1,6 +1,6 @@
 [project]
 name = "gpuplane"
-version = "0.1.0"
+version = "0.3.0"
 description = "GPUPlane — Agent-native training control plane for personal GPUs (workspace root)"
 requires-python = ">=3.12"
 dependencies = [

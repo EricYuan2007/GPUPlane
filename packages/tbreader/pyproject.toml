@@ -1,6 +1,6 @@
 [project]
 name = "gpuctl-tbreader"
-version = "0.1.0"
+version = "0.3.0"
 description = "TensorBoard event file parsing (offline + live tail) for GPUPlane"
 requires-python = ">=3.12"
 dependencies = [
