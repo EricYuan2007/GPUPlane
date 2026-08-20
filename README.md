@@ -29,7 +29,7 @@
 
 ## 特性（v0.3，已验收）
 
-- **Agent-native（MCP）**：`gpuctl-mcp` 独立进程/包（fastmcp 3.4.7 pinned）暴露 **19 个工具**——10 observe + 4 control + 5 semantic；streamable HTTP stateless 核心。坏了不影响 server（design §15）。
+- **Agent-native（MCP）**：`gpuctl-mcp` 独立进程/包（fastmcp 3.4.7 pinned）暴露 **20 个工具**——11 observe + 4 control + 5 semantic；streamable HTTP stateless 核心。坏了不影响 server（design §15）。
 - **语义层（无 LLM）**：`diagnose_run` / `compare_runs` / `compare_checkpoints` / `get_best_checkpoint` / `explain_failure` 五个纯 Python 函数（规则 + 统计），REST 与 MCP 都是薄暴露层；每个返回带 `next_actions` 引导 Agent 下一步，无需轮询。
 - **3 个 Skill**：`run-experiment` / `monitor-experiment` / `analyze-results`（`.claude/skills/gpu-training/`），6 字段 frontmatter，`allowed-tools` 预授权 MCP 工具，编码"提交→监控→对比→推荐"实验循环。
 - **插件打包**：`.claude-plugin/plugin.json`（stdio MCP + skills + hooks 可分发）；`.mcp.json`（http，gitignored）。
@@ -130,7 +130,7 @@ gpuctl event-hook --severity critical -- /path/to/on-event.sh
 
 ## Agent-native：用自然语言驱动实验循环（v0.3）
 
-`gpuctl-mcp` 是独立 adapter 进程（不依赖 server/agent），把控制面暴露成 19 个 MCP 工具。
+`gpuctl-mcp` 是独立 adapter 进程（不依赖 server/agent），把控制面暴露成 20 个 MCP 工具。
 配好后，Claude Code（或任何 MCP 客户端）用自然语言完成"提交训练 → 监控异常 → 对比 checkpoint → 给推荐"，全程不碰 Web/CLI：
 
 ```bash
@@ -187,7 +187,8 @@ uv run gpuctl backup             # 在线备份 SQLite 到 <data_dir>/backups/
 # 常驻运行见 deploy/systemd/（user unit + enable-linger）
 uv run gpuctl job retry <id>     # 失败任务重新排队
 uv run gpuctl job cancel <id>    # SIGTERM → 5s → SIGKILL（整进程组）
-uv run pytest                    # 测试（99 个用例）
+uv run pytest tests/ -q          # Python 测试（121 个用例）
+cd web && pnpm test:e2e          # 浏览器 smoke（2 个用例）
 uv run ruff check . && uv run mypy
 ```
 

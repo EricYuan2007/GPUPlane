@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
 
-from gpuctl_server import store
+from gpuctl_server import __version__, store
 from gpuctl_server.auth import _extract_token, get_ctx, require, scope_of
 from gpuctl_server.ctx import AppCtx
 
@@ -13,7 +13,7 @@ router = APIRouter(tags=["misc"])
 
 @router.get("/health")
 async def health() -> dict:
-    return {"status": "ok", "service": "gpuctl-server", "version": "0.1.0"}
+    return {"status": "ok", "service": "gpuctl-server", "version": __version__}
 
 
 @router.get("/auth/whoami", dependencies=[Depends(require("read"))])

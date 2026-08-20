@@ -195,6 +195,54 @@ def test_ckpt_primer_skips_preexisting(tmp_path, monkeypatch):
     assert [m["step"] for m in sent] == [200, 100]
 
 
+def test_ckpt_watcher_finds_nested_run_scoped_checkpoint(tmp_path, monkeypatch):
+    """A shared watch root supports immutable per-run artifact directories."""
+    import asyncio
+
+    from gpuctl_agent import ckpt
+
+    monkeypatch.setattr(ckpt, "STABLE_S", 0.0)
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    watcher = ckpt.CkptWatcher(send)
+    watcher.attach("run_nested", str(tmp_path), ["checkpoints"])
+    checkpoint = tmp_path / "checkpoints" / "run_nested" / "checkpoint-42"
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "model.pt").write_text("weights")
+
+    asyncio.run(watcher._scan(watcher.watches["run_nested"]))
+
+    assert [(m["step"], m["path"]) for m in sent] == [(42, str(checkpoint))]
+
+
+def test_ckpt_watcher_does_not_claim_sibling_run_subtree(tmp_path, monkeypatch):
+    """Overlapping grace-period watchers must preserve checkpoint ownership."""
+    import asyncio
+
+    from gpuctl_agent import ckpt
+
+    monkeypatch.setattr(ckpt, "STABLE_S", 0.0)
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    watcher = ckpt.CkptWatcher(send)
+    watcher.attach("run_old", str(tmp_path), ["checkpoints"])
+    watcher.attach("run_new", str(tmp_path), ["checkpoints"])
+    checkpoint = tmp_path / "checkpoints" / "run_new" / "checkpoint-7"
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "model.pt").write_text("new-weights")
+
+    asyncio.run(watcher._scan(watcher.watches["run_old"]))
+    asyncio.run(watcher._scan(watcher.watches["run_new"]))
+
+    assert [(m["run_id"], m["step"]) for m in sent] == [("run_new", 7)]
+
+
 async def test_runner_injects_sdk_pythonpath(tmp_path):
     """Zero-install SDK: `import gpuctl` must work inside the job even though the
     job runs a bare python (agent injects its own SDK src via PYTHONPATH), and an

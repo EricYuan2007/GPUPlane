@@ -108,11 +108,16 @@ async def refresh_health(db: Database, run_id: str) -> None:
 
 async def _trend(db: Database, run_id: str, name: str) -> str:
     rows = await store.query_metrics(db, run_id, names=[name], limit=TREND_WINDOW)
-    if len(rows) < 5:
+    # 4 points (not 5) so an infrequently-evaluated metric (e.g. eval/loss
+    # logged every epoch over a 40-step / 4-eval run) still gets a trend —
+    # otherwise a strictly monotonic 4-point series reports "unknown" and
+    # starves convergence.improving exactly when a researcher wants it (round-5
+    # L1 / round-7 B2). half=2 first-vs-last mean is noise-robust enough at 4.
+    if len(rows) < 4:
         return "unknown"
     vals = [r["value"] for r in rows[-TREND_WINDOW:]]
     vals = [v for v in vals if math.isfinite(v)]   # NaN/Inf 点不参与趋势（事件已报警）
-    if len(vals) < 5:
+    if len(vals) < 4:
         return "unknown"
     half = len(vals) // 2
     first, last = vals[:half], vals[-half:]

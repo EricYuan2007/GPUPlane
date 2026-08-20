@@ -1,6 +1,6 @@
 [project]
 name = "gpuctl-common"
-version = "0.1.0"
+version = "0.3.0"
 description = "Shared protocol models for GPUPlane (server/agent/sdk/cli/mcp)"
 requires-python = ">=3.12"
 dependencies = ["pydantic>=2.7"]

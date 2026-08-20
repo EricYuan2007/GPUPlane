@@ -32,7 +32,13 @@ _gpu_util_hist: dict[str, dict[int, deque[tuple[int, float]]]] = defaultdict(
 # ---- thresholds (conservative) -------------------------------------------------
 LOSS_SPIKE_FACTOR = 3.0          # value > factor * median(recent) -> spike
 LOSS_SPIKE_WINDOW = 20           # median computed over the trailing window
-OVERFIT_MIN_POINTS = 10          # need this many paired train/val points to judge
+# paired train/val points needed to judge overfitting. Kept low (4) so runs
+# that eval infrequently (e.g. every epoch, 4 evals in a short run) still get
+# checked — the 1.5x divergence ratio (OVERFIT_DIVERGE_RATIO) is what guards
+# against flukes, not the point count. round-5: the old threshold of 10 meant
+# a 4-eval run could never fire OVERFITTING_SUSPECTED even on a clean
+# 1.14->3.44 val degradation.
+OVERFIT_MIN_POINTS = 4
 OVERFIT_DIVERGE_RATIO = 1.5      # val/train loss above this while train still falling
 GPU_UNDERUTIL_PCT = 15.0         # util below this counts as "idle"
 GPU_UNDERUTIL_WINDOW_S = 600     # sustained for this long -> warn

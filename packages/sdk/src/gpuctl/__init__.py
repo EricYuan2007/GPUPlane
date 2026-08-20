@@ -17,5 +17,5 @@ server configured — everything degrades silently to a local jsonl spool.
 
 from gpuctl._run import run
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 __all__ = ["run"]

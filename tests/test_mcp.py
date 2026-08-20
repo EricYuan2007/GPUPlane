@@ -10,7 +10,7 @@ import json
 import httpx
 
 from gpuctl_mcp.client import ServerClient
-from gpuctl_mcp.server import build_mcp
+from gpuctl_mcp.server import BearerTokenVerifier, build_mcp
 
 
 def _client(handler) -> ServerClient:
@@ -42,14 +42,31 @@ def _tool_names(mcp):
 def test_get_tools_registered():
     mcp = build_mcp(_client(lambda r: httpx.Response(200, json={})))
     names = _tool_names(mcp)
-    # all 19 v0.3 tools present (10 observe + 5 semantic + 4 control)
+    # all 20 v0.3 tools present (11 observe + 5 semantic + 4 control)
     assert names == {
         "list_nodes", "get_node_status", "list_jobs", "get_job", "get_run_summary",
-        "query_metrics", "tail_logs", "list_events", "list_checkpoints", "list_evaluations",
+        "query_metrics", "tail_logs", "list_events", "list_checkpoints",
+        "list_evaluations", "list_metric_definitions",
         "diagnose_run", "compare_runs", "compare_checkpoints", "get_best_checkpoint",
         "explain_failure",
         "submit_job", "cancel_job", "retry_job", "evaluate_checkpoint",
     }
+
+
+def test_http_bearer_verifier_accepts_only_configured_token():
+    """The streamable-HTTP adapter must not expose its upstream write token.
+
+    Without transport auth, any process that could reach the MCP port could
+    call control tools under the adapter's authority.
+    """
+    mcp = build_mcp(_client(lambda r: httpx.Response(200, json={})),
+                    auth_token="mcp-secret")
+    assert isinstance(mcp.auth, BearerTokenVerifier)
+
+    good = asyncio.run(mcp.auth.verify_token("mcp-secret"))
+    bad = asyncio.run(mcp.auth.verify_token("wrong"))
+    assert good is not None and good.client_id == "gpuctl-mcp"
+    assert bad is None
 
 
 def test_get_run_summary_forwards_bearer_and_path():
@@ -268,3 +285,68 @@ def test_get_job_surfaces_run_id():
                                         "run_id": "run_42"})
     out = _call(build_mcp(_client(handler)), "get_job", job_id="job_1")
     assert out["run_id"] == "run_42"
+
+
+def test_list_metric_definitions_forwards():
+    # round-5 L3: an agent must be able to list metric definitions (name,
+    # direction, is_primary) over MCP — without it, there was no way to
+    # confirm the primary metric the semantic layer ranks by except via REST.
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json=[{"name": "eval/loss", "direction": "minimize",
+                                          "is_primary": True}])
+
+    out = _call(build_mcp(_client(handler)), "list_metric_definitions")
+    assert seen["url"].endswith("/metric-definitions")
+    assert out == {"definitions": [{"name": "eval/loss", "direction": "minimize",
+                                    "is_primary": True}]}
+
+
+def test_server_client_supports_repeated_event_loops_and_concurrency(monkeypatch):
+    """Regression for the live adapter's intermittent ``Event loop is closed``.
+
+    The CLI probes whoami with asyncio.run before FastMCP starts its own loop.
+    A ServerClient must therefore be safe both across sequential event loops
+    and under concurrent tool calls on the serving loop.
+    """
+    instances = []
+
+    class LoopBoundClient:
+        """Model the loop affinity of a pooled async network connection."""
+
+        def __init__(self, **kwargs):
+            self.base_url = str(kwargs["base_url"])
+            self.loop = None
+            instances.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def request(self, method: str, path: str, **kwargs):
+            loop = asyncio.get_running_loop()
+            if self.loop is not None and self.loop is not loop:
+                raise RuntimeError("Event loop is closed")
+            self.loop = loop
+            await asyncio.sleep(0)
+            request = httpx.Request(method, f"{self.base_url}{path}")
+            return httpx.Response(200, json={"id": path}, request=request)
+
+    monkeypatch.setattr("gpuctl_mcp.client.httpx.AsyncClient", LoopBoundClient)
+    client = ServerClient("http://test", "t-write")
+    first = asyncio.run(client.get_job("first"))
+    second = asyncio.run(client.get_job("second"))
+
+    async def concurrent_calls() -> list[dict]:
+        return await asyncio.gather(*(client.get_job(f"job-{i}") for i in range(16)))
+
+    results = asyncio.run(concurrent_calls())
+    assert first["id"].endswith("/first")
+    assert second["id"].endswith("/second")
+    assert len(results) == 16
+    # One short-lived client per call: no object crosses event-loop boundaries.
+    assert len(instances) == 18

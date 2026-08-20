@@ -610,28 +610,45 @@ async def list_events(
 # ------------------------------------------------------------------ checkpoints / evaluations
 
 
-async def upsert_checkpoint(db: Database, ckpt: Checkpoint) -> Checkpoint:
-    await db.execute(
-        "INSERT INTO checkpoints (id,run_id,step,epoch,path,size_bytes,fingerprint,parent_id,metadata,created_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id,path) DO UPDATE SET step=excluded.step,"
-        " epoch=excluded.epoch, size_bytes=excluded.size_bytes, fingerprint=excluded.fingerprint,"
-        " metadata=excluded.metadata",
-        (
-            ckpt.id,
-            ckpt.run_id,
-            ckpt.step,
-            ckpt.epoch,
-            ckpt.path,
-            ckpt.size_bytes,
-            ckpt.fingerprint,
-            ckpt.parent_id,
-            dumps(ckpt.metadata),
-            ckpt.created_at or now_ms(),
-        ),
-    )
-    # return the STORED row: on replay the row keeps its original id (DO UPDATE
-    # never touches id), so the response must not advertise a phantom id
-    row = await db.fetchone("SELECT * FROM checkpoints WHERE run_id=? AND path=?", (ckpt.run_id, ckpt.path))
+async def upsert_checkpoint(db: Database, ckpt: Checkpoint) -> tuple[Checkpoint, bool]:
+    """Store a checkpoint and report whether this is its first registration.
+
+    Both the SDK and filesystem watcher may see the same artifact.  Keeping the
+    created decision in one serialized transaction prevents those independent
+    sources from emitting duplicate CHECKPOINT_CREATED lifecycle events.
+    """
+    async with db.tx() as conn:
+        cur = await conn.execute(
+            "SELECT id FROM checkpoints WHERE run_id=? AND path=?",
+            (ckpt.run_id, ckpt.path),
+        )
+        created = await cur.fetchone() is None
+        await conn.execute(
+            "INSERT INTO checkpoints (id,run_id,step,epoch,path,size_bytes,fingerprint,parent_id,metadata,created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id,path) DO UPDATE SET step=excluded.step,"
+            " epoch=excluded.epoch, size_bytes=excluded.size_bytes, fingerprint=excluded.fingerprint,"
+            " metadata=excluded.metadata",
+            (
+                ckpt.id,
+                ckpt.run_id,
+                ckpt.step,
+                ckpt.epoch,
+                ckpt.path,
+                ckpt.size_bytes,
+                ckpt.fingerprint,
+                ckpt.parent_id,
+                dumps(ckpt.metadata),
+                ckpt.created_at or now_ms(),
+            ),
+        )
+        cur = await conn.execute(
+            "SELECT * FROM checkpoints WHERE run_id=? AND path=?",
+            (ckpt.run_id, ckpt.path),
+        )
+        stored = await cur.fetchone()
+        row = dict(stored) if stored is not None else None
+    # Return the STORED row: on replay the row keeps its original id (DO UPDATE
+    # never touches id), so the response must not advertise a phantom id.
     assert row is not None
     return Checkpoint(
         id=row["id"],
@@ -644,7 +661,16 @@ async def upsert_checkpoint(db: Database, ckpt: Checkpoint) -> Checkpoint:
         parent_id=row["parent_id"],
         metadata=loads(row["metadata"], {}),
         created_at=row["created_at"],
+    ), created
+
+
+async def checkpoint_path_owners(db: Database, path: str) -> list[dict[str, str]]:
+    """Return logical checkpoint owners of one physical artifact path."""
+    rows = await db.fetchall(
+        "SELECT id,run_id FROM checkpoints WHERE path=? ORDER BY created_at",
+        (path,),
     )
+    return [{"checkpoint_id": r["id"], "run_id": r["run_id"]} for r in rows]
 
 
 async def list_checkpoints(db: Database, run_id: str) -> list[Checkpoint]:

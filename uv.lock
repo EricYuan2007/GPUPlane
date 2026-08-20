@@ -520,7 +520,7 @@ server = [
 
 [[package]]
 name = "gpuctl-agent"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/agent" }
 dependencies = [
     { name = "gpuctl-common" },
@@ -545,7 +545,7 @@ requires-dist = [
 
 [[package]]
 name = "gpuctl-cli"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/cli" }
 dependencies = [
     { name = "gpuctl-common" },
@@ -579,7 +579,7 @@ provides-extras = ["server", "agent"]
 
 [[package]]
 name = "gpuctl-common"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/common" }
 dependencies = [
     { name = "pydantic" },
@@ -590,7 +590,7 @@ requires-dist = [{ name = "pydantic", specifier = ">=2.7" }]
 
 [[package]]
 name = "gpuctl-mcp"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/mcp" }
 dependencies = [
     { name = "fastmcp" },
@@ -611,7 +611,7 @@ requires-dist = [
 
 [[package]]
 name = "gpuctl-sdk"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/sdk" }
 dependencies = [
     { name = "httpx" },
@@ -622,7 +622,7 @@ requires-dist = [{ name = "httpx", specifier = ">=0.28" }]
 
 [[package]]
 name = "gpuctl-server"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/server" }
 dependencies = [
     { name = "aiosqlite" },
@@ -647,7 +647,7 @@ requires-dist = [
 
 [[package]]
 name = "gpuctl-tbreader"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "packages/tbreader" }
 dependencies = [
     { name = "gpuctl-common" },
@@ -662,7 +662,7 @@ requires-dist = [
 
 [[package]]
 name = "gpuplane"
-version = "0.1.0"
+version = "0.3.0"
 source = { virtual = "." }
 dependencies = [
     { name = "gpuctl-agent" },

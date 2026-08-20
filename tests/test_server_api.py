@@ -33,6 +33,7 @@ def client(tmp_path):
 def test_health_open(client):
     r = client.get("/api/v1/health")
     assert r.status_code == 200
+    assert r.json()["version"] == "0.3.0"
 
 
 def test_auth_required(client):
@@ -101,6 +102,19 @@ def test_sdk_run_lifecycle(client):
     assert r.status_code == 200
     ck = client.get(f"/api/v1/runs/{rid}/checkpoints", headers=WRITE).json()
     assert len(ck) == 1 and ck[0]["step"] == 2
+
+    # SDK + filesystem watcher can replay the same artifact.  The stored row
+    # and its lifecycle event must both remain singular.
+    replay = client.post(
+        f"/api/v1/runs/{rid}/checkpoints",
+        headers=SDK,
+        json={"path": "/tmp/ckpt-2", "step": 2, "size_bytes": 123},
+    ).json()
+    assert replay["id"] == ck[0]["id"]
+    ck_events = client.get(
+        f"/api/v1/events?run_id={rid}&type=CHECKPOINT_CREATED", headers=WRITE
+    ).json()
+    assert len(ck_events) == 1
 
     r = client.post(f"/api/v1/runs/{rid}/events", headers=SDK, json={"message": "phase-1-done", "step": 2})
     assert r.status_code == 200
@@ -449,6 +463,19 @@ def test_evaluation_job_and_checkpoint_recommendation(client):
     job = client.get(f"/api/v1/jobs/{e1['job_id']}", headers=WRITE).json()
     assert job["type"] == "EVALUATE"
     assert job["env"]["GPUCTL_EVAL_CHECKPOINT"] == "/tmp/ck-10"
+    # round-5 L2 + round-7 B1: eval job name must be run-aware (eval:<run>:step<N>)
+    # AND carry an eval short-id suffix so repeat evals of the same checkpoint
+    # get distinct names (the old "eval-10" collided across runs; a run-attempt-
+    # only suffix still collided on repeat evals of one step).
+    import re
+    assert re.fullmatch(r"eval:tr:step10:[0-9A-Z]{8}", job["name"]), job["name"]
+
+    # round-7 B1: a second eval of the SAME checkpoint must get a distinct job
+    # name (the eval short-id suffix differs), so list_jobs can disambiguate.
+    e3 = client.post(f"/api/v1/checkpoints/{ck['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s2"}).json()
+    j3 = client.get(f"/api/v1/jobs/{e3['job_id']}", headers=WRITE).json()
+    assert j3["name"] != job["name"], (j3["name"], job["name"])
 
     # unknown checkpoint -> 404
     assert client.post("/api/v1/checkpoints/ckpt_nope/evaluations", headers=WRITE,
@@ -475,6 +502,36 @@ def test_evaluation_job_and_checkpoint_recommendation(client):
     rec = client.get(f"/api/v1/checkpoints:recommend?run_id={rid}", headers=WRITE).json()
     assert rec["checkpoint_id"] == ck2["id"] and rec["value"] == 0.91
     assert rec["metric"] == "acc" and rec["direction"] == "maximize"
+
+
+def test_evaluation_rejects_checkpoint_path_shared_across_runs(client):
+    """A physical path is mutable; two logical owners make evaluation unsafe."""
+    r1 = client.post("/api/v1/runs", headers=SDK, json={"name": "one"}).json()
+    r2 = client.post("/api/v1/runs", headers=SDK, json={"name": "two"}).json()
+    shared = "/tmp/shared/checkpoint-10"
+    c1 = client.post(
+        f"/api/v1/runs/{r1['id']}/checkpoints",
+        headers=SDK,
+        json={"path": shared, "step": 10, "fingerprint": "old"},
+    ).json()
+    client.post(
+        f"/api/v1/runs/{r2['id']}/checkpoints",
+        headers=SDK,
+        json={"path": shared, "step": 10, "fingerprint": "new"},
+    )
+
+    response = client.post(
+        f"/api/v1/checkpoints/{c1['id']}/evaluations",
+        headers=WRITE,
+        json={"command": ["python", "evaluate.py"]},
+    )
+
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "conflict"
+    assert "run-scoped" in error["message"]
+    assert error["details"]["path"] == shared
+    assert {o["run_id"] for o in error["details"]["owners"]} == {r1["id"], r2["id"]}
 
 
 def test_metric_definition_hierarchical_name(client):
@@ -696,12 +753,231 @@ def test_semantic_explain_failure(client):
     e = client.get(f"/api/v1/runs/{rid}/failure", headers=WRITE).json()
     assert "OOM" in e["likely_cause"]
     assert any("batch size" in f.lower() for f in e["suggested_fixes"])
-    retry_na = next(a for a in e["next_actions"] if a["tool"] == "retry_job")
-    assert any(a["tool"] == "retry_job" for a in e["next_actions"])
-    # bug fix: an unchanged OOM retry reuses the command and fails the same way
-    # (CLAUDE.md: fix config first) — the reason must say so, not blind-suggest retry
-    assert "unchanged" in retry_na["reason"].lower() or "fix" in retry_na["reason"].lower()
+    # Fix B: OOM must NOT suggest retry_job (it reuses the stored command and
+    # re-fails identically — CLAUDE.md says fix the config first). Instead it
+    # hands the agent the old command as a base for a fresh submit_job.
+    assert not any(a["tool"] == "retry_job" for a in e["next_actions"]), \
+        "OOM must not blind-suggest retry_job (unchanged retry re-fails)"
+    submit_na = next(a for a in e["next_actions"] if a["tool"] == "submit_job")
+    assert submit_na["args"]["command"] == ["python", "train.py"]
+    assert submit_na["args"]["working_dir"] == "/tmp"
+    assert "re-fails" in submit_na["reason"].lower() or "fix" in submit_na["reason"].lower()
     assert any("exit_code=1" in ev for ev in e["evidence"])
+
+
+def test_generic_failure_does_not_blind_retry(client):
+    """Unknown deterministic failures need log inspection, not unchanged retry."""
+    import asyncio
+
+    from gpuctl_common.enums import JobStatus
+    from gpuctl_server import store
+
+    job = client.post(
+        "/api/v1/jobs",
+        headers=WRITE,
+        json={"name": "bad-command", "command": ["python", "missing.py"], "working_dir": "/tmp"},
+    ).json()
+    run = client.post("/api/v1/runs", headers=SDK, json={"name": "bad-run"}).json()
+
+    async def seed():
+        db = client.app.state.ctx.db
+        await db.execute("UPDATE runs SET job_id=? WHERE id=?", (job["id"], run["id"]))
+        await store.update_job_status(
+            db,
+            job["id"],
+            JobStatus.FAILED,
+            exit_code=2,
+            failure_reason="EXIT_CODE_2",
+            finished_at=1_000_000,
+        )
+        await store.append_logs_once(db, job["id"], "stderr", 0, ["missing.py: no such file"])
+
+    asyncio.run(seed())
+    client.post(f"/api/v1/runs/{run['id']}/finish", headers=SDK, json={"status": "FAILED"})
+
+    explanation = client.get(f"/api/v1/runs/{run['id']}/failure", headers=WRITE).json()
+    assert explanation["suggested_fixes"]
+    assert not any(a["tool"] == "retry_job" for a in explanation["next_actions"])
+    tail = next(a for a in explanation["next_actions"] if a["tool"] == "tail_logs")
+    assert tail["args"] == {"job_id": job["id"], "stream": "stderr", "tail": 200}
+
+
+def test_compare_runs_prefers_eval_over_training_best(client):
+    """Regression (Fix A): compare_runs ranked runs by the training-run best,
+    ignoring SUCCEEDED checkpoint evaluations — so it could crown a run that
+    overfits late over one whose heldout eval is genuinely better. It must prefer
+    eval results (mirroring get_best_checkpoint), falling back to training best
+    only when no evaluation exists."""
+    import asyncio
+
+    from gpuctl_common.models import ServerConfig, TokenEntry
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.gateway import _attach_eval_result
+    from gpuctl_server.pubsub import PubSub
+
+    # r1: training best 0.91 (step 3) but heldout eval only 0.70 (overfits late)
+    # r2: training best 0.80 (step 3) but heldout eval 0.85 (generalizes better)
+    r1 = _seed_semantic_run(client, "overfit-late", [0.10, 0.30, 0.50, 0.91])
+    r2 = _seed_semantic_run(client, "generalizes", [0.10, 0.30, 0.60, 0.80])
+
+    def ckpt(rid, step):
+        return client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                           json={"path": f"/tmp/{rid}-{step}", "step": step}).json()
+    e1 = client.post(f"/api/v1/checkpoints/{ckpt(r1, 3)['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+    e2 = client.post(f"/api/v1/checkpoints/{ckpt(r2, 3)['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+
+    async def attach(eval_id, metrics):
+        ev = client.get(f"/api/v1/evaluations/{eval_id}", headers=WRITE).json()
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        await _attach_eval_result(ctx, ev["job_id"], {"metrics": metrics, "runtime_s": 1.0})
+    asyncio.run(attach(e1["id"], {"acc": 0.70}))
+    asyncio.run(attach(e2["id"], {"acc": 0.85}))
+
+    cmp = client.get(f"/api/v1/runs/compare?ids={r1},{r2}", headers=WRITE).json()
+    # eval-preference: r2 (eval 0.85) beats r1 (eval 0.70) despite r1's higher
+    # training best (0.91) — the old code would have wrongly crowned r1.
+    assert cmp["best_run_id"] == r2
+    r2_entry = next(e for e in cmp["runs"] if e["run_id"] == r2)
+    assert r2_entry["best"] == 0.85 and r2_entry["is_best"]
+
+
+def test_diagnose_run_surfaces_eval_best_fields_no_auto_overfit(client):
+    """Regression (Fix D, revised round 5): diagnose_run must surface the
+    heldout-eval lens (eval_best/eval_best_step) alongside the training lens
+    so the agent can reason about overfit / early-stop. It must NOT auto-emit
+    an OVERFITTING warning from a brittle eval_best_step < best_step heuristic
+    — that false-positives on healthy runs whose eval peaked early and
+    false-negatives when the in-training eval stream itself degrades (a
+    correct signal needs train-vs-eval trajectory comparison, deferred to the
+    EventDetector). Here a healthy-ish run has training best 0.91 @ step 3 and
+    heldout eval best 0.95 @ step 1: the fields are surfaced, no spurious
+    overfit warning fires."""
+    import asyncio
+
+    from gpuctl_common.models import ServerConfig, TokenEntry
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.gateway import _attach_eval_result
+    from gpuctl_server.pubsub import PubSub
+
+    # training keeps improving to step 3 (best 0.91 @ step 3), heldout eval
+    # peaked at step 1 (0.95) then fell to 0.70 at step 3.
+    rid = _seed_semantic_run(client, "overfit", [0.10, 0.50, 0.70, 0.91])
+
+    def ckpt(step):
+        return client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                           json={"path": f"/tmp/{rid}-{step}", "step": step}).json()
+    e1 = client.post(f"/api/v1/checkpoints/{ckpt(1)['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+    e2 = client.post(f"/api/v1/checkpoints/{ckpt(3)['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+
+    async def attach(eval_id, metrics):
+        ev = client.get(f"/api/v1/evaluations/{eval_id}", headers=WRITE).json()
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        await _attach_eval_result(ctx, ev["job_id"], {"metrics": metrics, "runtime_s": 1.0})
+    asyncio.run(attach(e1["id"], {"acc": 0.95}))
+    asyncio.run(attach(e2["id"], {"acc": 0.70}))
+
+    d = client.get(f"/api/v1/runs/{rid}/diagnosis", headers=WRITE).json()
+    conv = d["convergence"]
+    # training lens unchanged
+    assert conv["best"] == 0.91 and conv["best_step"] == 3
+    # heldout-eval lens surfaced as DATA for the agent to reason with
+    assert conv["eval_best"] == 0.95 and conv["eval_best_step"] == 1
+    # NO spurious auto-overfit warning (the brittle heuristic was removed;
+    # correct detection is the EventDetector's job, not a step-compare)
+    assert not any(w.get("type") == "OVERFITTING"
+                   or "overfit" in w.get("message", "").lower()
+                   for w in d["health_warnings"]), \
+        "diagnose_run must not auto-emit a brittle OVERFITTING warning"
+
+
+def test_get_best_checkpoint_tie_prefers_healthy_run(client):
+    """Regression (round-5 M1): under an exact primary-value tie across runs,
+    get_best_checkpoint(experiment_id=) used to return whichever it hit first —
+    which, in the round-5 sim, was the OVERFITTING run's checkpoint. It must
+    prefer the checkpoint from a healthier run (no OVERFITTING_SUSPECTED event)
+    AND surface the tie (tied_checkpoint_ids) so the agent isn't silently
+    steered toward a degraded run."""
+    import asyncio
+
+    from gpuctl_common.enums import EventSeverity, EventType
+    from gpuctl_common.models import Event, ServerConfig, TokenEntry
+    from gpuctl_server import detector
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.gateway import _attach_eval_result
+    from gpuctl_server.pubsub import PubSub
+
+    # two runs in one experiment, each with a step-10 checkpoint evaluated to
+    # the SAME acc (0.90) -> an exact tie on the primary metric.
+    client.put("/api/v1/metric-definitions/acc", headers=WRITE,
+               json={"name": "acc", "direction": "maximize", "is_primary": True})
+    a = client.post("/api/v1/runs", headers=SDK,
+                    json={"name": "tie-healthy", "project": "m1", "experiment": "tie"}).json()["id"]
+    b = client.post("/api/v1/runs", headers=SDK,
+                    json={"name": "tie-overfit", "project": "m1", "experiment": "tie"}).json()["id"]
+
+    def ckpt(rid):
+        return client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                           json={"path": f"/tmp/{rid}-10", "step": 10}).json()
+    ca, cb = ckpt(a), ckpt(b)
+    ea = client.post(f"/api/v1/checkpoints/{ca['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+    eb = client.post(f"/api/v1/checkpoints/{cb['id']}/evaluations", headers=WRITE,
+                     json={"command": ["python", "eval.py"], "suite": "s"}).json()
+
+    async def attach(eval_id, metrics):
+        ev = client.get(f"/api/v1/evaluations/{eval_id}", headers=WRITE).json()
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        await _attach_eval_result(ctx, ev["job_id"], {"metrics": metrics, "runtime_s": 1.0})
+    asyncio.run(attach(ea["id"], {"acc": 0.90}))
+    asyncio.run(attach(eb["id"], {"acc": 0.90}))  # identical -> tie
+
+    # mark run b (tie-overfit) with an OVERFITTING_SUSPECTED event
+    async def mark_overfit():
+        ctx = AppCtx(config=ServerConfig(data_dir="/tmp", tokens=[
+            TokenEntry(name="a", token="t", scope="write")]),
+            db=client.app.state.ctx.db, bus=PubSub())
+        await detector.emit(ctx.db, ctx.bus, Event(
+            type=EventType.OVERFITTING_SUSPECTED, severity=EventSeverity.WARNING,
+            run_id=b, message="train loss falling but eval/loss rose"))
+    asyncio.run(mark_overfit())
+
+    # find the experiment id (run carries experiment_id)
+    ra = client.get(f"/api/v1/runs/{a}", headers=WRITE).json()
+    exp_id = ra.get("experiment_id")
+    assert exp_id, "run must be linked to an experiment"
+
+    rec = client.get(f"/api/v1/checkpoints:recommend?experiment_id={exp_id}",
+                     headers=WRITE).json()
+    # winner is the HEALTHY run's checkpoint, NOT the overfit run's
+    assert rec["checkpoint_id"] == ca["id"], rec
+    assert rec["run_id"] == a
+    # the tie is surfaced so an agent can see the overfit run was tied
+    assert cb["id"] in rec.get("tied_checkpoint_ids", []), rec
+    assert rec["source"] == "evaluation", rec  # eval path, not training fallback
+
+
+def test_get_best_checkpoint_marks_training_fallback_source(client):
+    """Regression (round-7 B3): when get_best_checkpoint falls back to the
+    training-run best (no SUCCEEDED checkpoint eval), the result must say so
+    via source='training_fallback' — otherwise a researcher could mistake an
+    in-training value for a heldout one."""
+    rid = _seed_semantic_run(client, "nofallback", [0.10, 0.30, 0.50, 0.91])
+    # checkpoint at the best step (3) so the training-best fallback resolves
+    client.post(f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+                json={"path": f"/tmp/{rid}-3", "step": 3}).json()
+    rec = client.get(f"/api/v1/checkpoints:recommend?run_id={rid}", headers=WRITE).json()
+    assert rec["source"] == "training_fallback", rec
+    assert rec["value"] == 0.91  # training-run best, not a heldout eval
 
 
 def _ctx(client):
@@ -726,9 +1002,10 @@ def _link_run_to_job(client, job_id, run_id):
 
 def test_diagnose_convergence_short_improving_run_not_stalled(client):
     """Regression (bugs _is_stalled/_is_improving): a short strictly-decreasing
-    run (latest==best, <5 pts -> trend 'unknown') must report improving=None
-    (not False) and stalled=False — it is still hitting new bests, not stalled.
-    OLD code flagged it stalled and improving=False, misleading early-stop."""
+    run (latest==best) must NOT be flagged stalled. round-7 B2/L1: the trend
+    threshold was lowered 5->4, so a 4-point strictly-decreasing series now
+    reports trend 'decreasing' -> improving=True (still hitting new bests),
+    stalled=False. (Previously <5 pts -> 'unknown' -> improving=None.)"""
     client.put("/api/v1/metric-definitions/eval/loss", headers=WRITE,
                json={"name": "eval/loss", "direction": "minimize", "is_primary": True})
     rid = client.post("/api/v1/runs", headers=SDK, json={"name": "short", "project": "p"}).json()["id"]
@@ -738,8 +1015,23 @@ def test_diagnose_convergence_short_improving_run_not_stalled(client):
                 json={"run_id": rid, "seq": 1, "points": pts})
     conv = client.get(f"/api/v1/runs/{rid}/diagnosis", headers=WRITE).json()["convergence"]
     assert conv["best"] == 0.20 and conv["latest"] == 0.20  # latest IS the best
-    assert conv["improving"] is None, "trend 'unknown' must yield None, not False"
+    assert conv["improving"] is True, "4-pt strictly-decreasing (minimize) is improving"
     assert conv["stalled"] is False, "latest==best on an improving run is NOT stalled"
+
+
+def test_diagnose_3pt_series_still_unknown(client):
+    """Complement to the 4-pt case: a 3-point series is still below the trend
+    threshold (4) -> 'unknown' -> improving=None. Guards the lower bound of
+    the round-7 B2/L1 threshold change so we don't over-judge tiny series."""
+    client.put("/api/v1/metric-definitions/eval/loss", headers=WRITE,
+               json={"name": "eval/loss", "direction": "minimize", "is_primary": True})
+    rid = client.post("/api/v1/runs", headers=SDK, json={"name": "tiny", "project": "p"}).json()["id"]
+    pts = [{"name": "eval/loss", "ts": 1000 + i, "value": v, "step": i}
+           for i, v in enumerate([1.13, 0.56, 0.33])]
+    client.post(f"/api/v1/runs/{rid}/metrics:batch", headers=SDK,
+                json={"run_id": rid, "seq": 1, "points": pts})
+    conv = client.get(f"/api/v1/runs/{rid}/diagnosis", headers=WRITE).json()["convergence"]
+    assert conv["improving"] is None, "<4 pts -> trend 'unknown' -> improving=None"
 
 
 def test_diagnose_stalled_only_when_flat_long_run(client):

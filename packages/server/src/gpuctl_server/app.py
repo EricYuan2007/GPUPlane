@@ -56,7 +56,7 @@ def create_app(cfg: ServerConfig) -> FastAPI:
         await rollup.stop()
         await db.close()
 
-    app = FastAPI(title="GPUPlane Control Server", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="GPUPlane Control Server", version="0.3.0", lifespan=lifespan)
     app.state.ctx = ctx
 
     app.add_middleware(

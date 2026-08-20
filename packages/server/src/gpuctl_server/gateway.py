@@ -193,20 +193,21 @@ async def _handle(ctx: AppCtx, node_id: str, m) -> None:  # noqa: C901
             metadata=m.metadata,
             created_at=now_ms(),
         )
-        ckpt = await store.upsert_checkpoint(db, ckpt)
+        ckpt, created = await store.upsert_checkpoint(db, ckpt)
         await summary.attach_checkpoint_to_best(db, m.run_id, m.step, ckpt.id)
-        await detector.emit(
-            db,
-            ctx.bus,
-            Event(
-                type=EventType.CHECKPOINT_CREATED,
-                severity=EventSeverity.INFO,
-                run_id=m.run_id,
-                step=m.step,
-                message=f"Checkpoint registered: {m.path}",
-                context={"checkpoint_id": ckpt.id, "size_bytes": m.size_bytes},
-            ),
-        )
+        if created:
+            await detector.emit(
+                db,
+                ctx.bus,
+                Event(
+                    type=EventType.CHECKPOINT_CREATED,
+                    severity=EventSeverity.INFO,
+                    run_id=m.run_id,
+                    step=m.step,
+                    message=f"Checkpoint registered: {m.path}",
+                    context={"checkpoint_id": ckpt.id, "size_bytes": m.size_bytes},
+                ),
+            )
 
     elif isinstance(m, ReconcileMsg):
         await _on_reconcile(ctx, node_id, m)

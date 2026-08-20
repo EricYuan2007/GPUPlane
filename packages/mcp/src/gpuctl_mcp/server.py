@@ -10,9 +10,11 @@ same tool definitions run in production and in tests.
 
 from __future__ import annotations
 
+import secrets
 from typing import Annotated
 
 from fastmcp import FastMCP
+from fastmcp.server.auth import AccessToken, TokenVerifier
 
 from gpuctl_common.models import NextAction, TaskHandle
 
@@ -27,8 +29,33 @@ class WriteScopeError(PermissionError):
     """Raised when a write tool is called with a read-only token."""
 
 
-def build_mcp(client: ServerClient, *, can_write: bool = True) -> FastMCP:
-    mcp = FastMCP("gpuctl", version="0.1.0")
+class BearerTokenVerifier(TokenVerifier):
+    """Constant-time verifier for GPUPlane's single-user HTTP bearer token.
+
+    The adapter deliberately shares the server token: it is a local, low-infra
+    control plane, not an OAuth authorization server.  Stdio transport does not
+    need transport authentication, so callers only install this verifier for
+    streamable HTTP.
+    """
+
+    def __init__(self, token: str) -> None:
+        super().__init__()
+        self._token = token
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        if not secrets.compare_digest(token, self._token):
+            return None
+        return AccessToken(token=token, client_id="gpuctl-mcp", scopes=[])
+
+
+def build_mcp(
+    client: ServerClient,
+    *,
+    can_write: bool = True,
+    auth_token: str | None = None,
+) -> FastMCP:
+    auth = BearerTokenVerifier(auth_token) if auth_token else None
+    mcp = FastMCP("gpuctl", version="0.3.0", auth=auth)
 
     def require_write() -> None:
         if not can_write:
@@ -120,6 +147,14 @@ def build_mcp(client: ServerClient, *, can_write: bool = True) -> FastMCP:
         best checkpoint, or use compare_checkpoints for a structured view."""
         return {"evaluations": await client.list_evaluations(run_id=run_id,
                                                              checkpoint_id=checkpoint_id)}
+
+    @mcp.tool
+    async def list_metric_definitions() -> dict:
+        """Registered metrics: name, direction (minimize/maximize), and which is
+        is_primary (the one compare_runs / get_best_checkpoint / diagnose_run
+        rank by). Call this first to confirm the primary metric before relying on
+        best/winner verdicts. Read scope."""
+        return {"definitions": await client.list_metric_definitions()}
 
     # ============================================================ semantic (read)
 
@@ -238,7 +273,8 @@ def build_mcp(client: ServerClient, *, can_write: bool = True) -> FastMCP:
                 tool="compare_checkpoints", args={"ids": [checkpoint_id]},
                 reason="see this checkpoint's evaluations once the job finishes"))
         return TaskHandle(taskId=job_id or checkpoint_id, job_id=job_id,
-                          state="working", pollIntervalMs=_GPU_POLL_MS,
+                          state="working", status="QUEUED",
+                          pollIntervalMs=_GPU_POLL_MS,
                           ttlMs=_TASK_TTL_MS, next_actions=next_actions)
 
     @mcp.tool
