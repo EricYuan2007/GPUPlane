@@ -2,6 +2,7 @@
 name = "gpuctl-server"
 version = "0.3.0"
 description = "GPUPlane control server (FastAPI + SQLite)"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "gpuctl-common",

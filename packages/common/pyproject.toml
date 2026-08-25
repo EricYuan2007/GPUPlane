@@ -2,6 +2,7 @@
 name = "gpuctl-common"
 version = "0.3.0"
 description = "Shared protocol models for GPUPlane (server/agent/sdk/cli/mcp)"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = ["pydantic>=2.7"]
 

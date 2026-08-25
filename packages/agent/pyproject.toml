@@ -2,6 +2,7 @@
 name = "gpuctl-agent"
 version = "0.3.0"
 description = "GPUPlane node agent (monitor, runner, log collector, TB adapter)"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "gpuctl-common",

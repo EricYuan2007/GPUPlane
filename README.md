@@ -214,3 +214,7 @@ GPU 暴露给容器，不能替代 Windows/WSL 驱动。
 4. GPU 调度按槽位独占，永不依据利用率判断空闲。
 5. Job ≠ Run：Job 是调度单元，Run 是训练语义单元（一次 attempt 一个 Run）。
 6. SQLite + 无消息队列；server 单 worker（内存 pub/sub 是刻意的）。
+
+## License
+
+GPUPlane is licensed under the [Apache License 2.0](LICENSE). Attribution information is in [NOTICE](NOTICE).
