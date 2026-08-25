@@ -87,4 +87,4 @@ token 域并打印提示。给"只看不碰"的 Agent 发 read token 即可。
 ## 延伸阅读
 
 - [MCP 工具参考（21 个工具全集）](/GPUPlane/mcp/)
-- [v0.3 验收实录：Agent 自然语言完成全循环](/GPUPlane/archive/08-v0.3-acceptance/)
+- [v0.3 验收实录：Agent 自然语言完成全循环](/GPUPlane/archive/08-v03-acceptance/)

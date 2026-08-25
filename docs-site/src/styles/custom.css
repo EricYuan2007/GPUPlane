@@ -1,34 +1,96 @@
-/* GPUPlane 品牌主题：沿用 Web UI 的设计令牌（web/src/index.css） */
+/* GPUPlane 品牌主题：沿用 Web UI 的设计令牌（web/src/index.css）。
+   注意：必须按 data-theme 分别定义 —— 裸 :root 的规则会同时污染两种主题。 */
 
-/* Dark（默认主题，与产品一致） */
-:root[data-theme='dark'],
-:root {
-	--sl-color-accent-low: #1d4d36;
+/* ---------- 深色（默认，与产品 Web UI 一致） ---------- */
+:root[data-theme='dark'] {
+	/* 品牌绿 accent 阶 */
+	--sl-color-accent-low: #16382a;
 	--sl-color-accent: #4cc38a;
-	--sl-color-accent-high: #a9e5c7;
-	--sl-color-white: #e8f0ea;
-	--sl-color-gray-1: #d6dee9;
-	--sl-color-gray-2: #9aa7b8;
-	--sl-color-gray-3: #7d8a9e;
-	--sl-color-gray-4: #5c677a;
-	--sl-color-gray-5: #3a4454;
-	--sl-color-gray-6: #232b3a;
-	--sl-color-gray-7: #161c27;
+	--sl-color-accent-high: #b7e4cd;
+
+	/* 背景与灰阶（对齐 web/src/index.css 的 --color-bg/panel/border/fg） */
 	--sl-color-black: #0a0e14;
+	--sl-color-gray-7: #11161f;
+	--sl-color-gray-6: #1c2330;
+	--sl-color-gray-5: #2a3342;
+	--sl-color-gray-4: #5c677a;
+	--sl-color-gray-3: #7d8a9e;
+	--sl-color-gray-2: #9aa7b8;
+	--sl-color-gray-1: #d6dee9;
+	--sl-color-white: #e8f0ea;
+
 	--sl-color-bg: var(--sl-color-black);
 	--sl-color-bg-nav: var(--sl-color-black);
 	--sl-color-bg-sidebar: #0d1219;
-	--sl-color-text: var(--sl-color-gray-1);
+
+	/* 选中文字 */
+	--sl-color-text-accent: var(--sl-color-accent);
 }
 
-/* Light（备用，保持可读） */
+/* ---------- 浅色 ---------- */
 :root[data-theme='light'] {
-	--sl-color-accent-low: #b9e8d0;
-	--sl-color-accent: #2e8b5f;
-	--sl-color-accent-high: #14532d;
+	/* accent 加深一档以满足白底对比度（#4cc38a 在白底仅 ~2:1，不可用） */
+	--sl-color-accent-low: #d3f0e2;
+	--sl-color-accent: #18794e;
+	--sl-color-accent-high: #0b3d27;
+	--sl-color-text-accent: var(--sl-color-accent);
 }
 
-/* 首页 hero 标题中的品牌绿 */
-.hero-title-accent {
-	color: var(--sl-color-accent);
+/* ---------- 字体：显式带上中文系统字体 ---------- */
+:root {
+	--sl-font-system:
+		ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto,
+		'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC',
+		'Helvetica Neue', Arial, sans-serif;
+}
+
+::selection {
+	background: color-mix(in srgb, var(--sl-color-accent) 35%, transparent);
+}
+
+/* ---------- 首页 hero ---------- */
+.hero {
+	position: relative;
+}
+/* 品牌绿光晕（ subtle glow，深色下可见，浅色下极淡） */
+.hero::before {
+	content: '';
+	position: absolute;
+	inset: -6rem -10rem auto;
+	height: 26rem;
+	background: radial-gradient(
+		ellipse 60% 55% at 30% 40%,
+		color-mix(in srgb, var(--sl-color-accent) 14%, transparent),
+		transparent 70%
+	);
+	pointer-events: none;
+	z-index: -1;
+}
+.hero h1 {
+	font-weight: 800;
+	letter-spacing: -0.02em;
+	background: linear-gradient(
+		115deg,
+		var(--sl-color-white) 30%,
+		var(--sl-color-accent) 75%
+	);
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+}
+:root[data-theme='light'] .hero h1 {
+	background: linear-gradient(115deg, #11161f 30%, var(--sl-color-accent) 75%);
+	-webkit-background-clip: text;
+	background-clip: text;
+}
+
+/* 特性卡片：图标统一品牌绿（默认按 nth-child 轮换紫/橙/红/蓝），悬浮微反馈 */
+.card {
+	--sl-card-border: color-mix(in srgb, var(--sl-color-accent) 45%, transparent);
+	--sl-card-bg: color-mix(in srgb, var(--sl-color-accent) 12%, transparent);
+	transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.card:hover {
+	border-color: color-mix(in srgb, var(--sl-color-accent) 55%, transparent);
+	transform: translateY(-2px);
 }

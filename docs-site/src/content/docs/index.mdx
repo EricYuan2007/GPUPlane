@@ -6,7 +6,7 @@ hero:
   tagline: 个人 GPU 训练的控制面：任务排队与调度、实时指标/日志、checkpoint 登记、事件诊断 —— 为 Agent（MCP）与浏览器而生，不再依赖 SSH + tmux + 肉眼盯 loss。
   actions:
     - text: 快速开始
-      link: /quickstart/
+      link: /GPUPlane/quickstart/
       icon: right-arrow
       variant: primary
     - text: GitHub
@@ -39,6 +39,19 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 		OOM / LOSS_NAN / 过拟合自动判定，附 `next_actions` 引导；webhook 可推送到手机。
 	</Card>
 </CardGrid>
+
+## 一个指令，走完整个实验循环
+
+```bash title="Claude Code × GPUPlane"
+claude -p "提交一个 mnist 训练，跑完告诉我结果，再对比最近两次 run 给我最好的 checkpoint"
+```
+
+Agent 实际执行的链路（全部由 GPUPlane 的 MCP 工具承载）：
+
+```text
+submit_job ──► get_run_summary / diagnose_run ──► compare_runs ──► get_best_checkpoint
+  排队训练          指标 / 事件 / 异常诊断               多 run 对比         评估结果挑最优
+```
 
 ## 核心理念
 
