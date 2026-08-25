@@ -82,6 +82,8 @@ async def emit(db: Database, bus: PubSub, event: Event) -> Event:
 
 async def detect_on_metrics(db: Database, bus: PubSub, run_id: str,
                             points: list[MetricPoint], job_id: str | None) -> None:
+    if run_id not in _metric_hist:
+        await _hydrate_metric_history(db, run_id)
     for p in points:
         name_l = p.name.lower()
         if (_is_loss(p.name) and (math.isnan(p.value) or math.isinf(p.value))
@@ -94,10 +96,28 @@ async def detect_on_metrics(db: Database, bus: PubSub, run_id: str,
             continue  # non-finite points don't feed the stateful windows
         if p.step is None or not math.isfinite(p.value):
             continue
-        _metric_hist[run_id][name_l].append((p.step, p.value))
+        hist = _metric_hist[run_id][name_l]
+        if not hist or hist[-1] != (p.step, p.value):
+            hist.append((p.step, p.value))
         if _is_loss(p.name):
             await _check_loss_spike(db, bus, run_id, job_id, p)
     await _check_overfitting(db, bus, run_id, job_id)
+
+
+async def _hydrate_metric_history(db: Database, run_id: str) -> None:
+    """Rebuild bounded detector state after a server restart from durable metrics."""
+    rows = await db.fetchall(
+        "SELECT step,name,value FROM metrics_raw WHERE run_id=? AND step IS NOT NULL "
+        "AND lower(name) LIKE '%loss%' ORDER BY ts DESC LIMIT 500",
+        (run_id,),
+    )
+    for row in reversed(rows):
+        try:
+            value = float(row["value"])
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value):
+            _metric_hist[run_id][row["name"].lower()].append((int(row["step"]), value))
 
 
 async def _check_loss_spike(db: Database, bus: PubSub, run_id: str, job_id: str | None,
@@ -124,15 +144,27 @@ async def _check_loss_spike(db: Database, bus: PubSub, run_id: str, job_id: str 
 async def _check_overfitting(db: Database, bus: PubSub, run_id: str,
                              job_id: str | None) -> None:
     hist = _metric_hist[run_id]
-    train_name = next((n for n in hist if _is_train_loss(n)), None)
-    val_name = next((n for n in hist if _is_val_loss(n)), None)
+    train_names = sorted(
+        (n for n in hist if _is_train_loss(n)),
+        key=lambda n: (n not in ("train/loss", "train_loss"), n),
+    )
+    val_names = sorted(
+        (n for n in hist if _is_val_loss(n)),
+        key=lambda n: (n not in ("eval/loss", "val/loss", "validation/loss"), n),
+    )
+    train_name = train_names[0] if train_names else None
+    val_name = val_names[0] if val_names else None
     if not train_name or not val_name:
         return
     train = list(hist[train_name])
     val = list(hist[val_name])
     if len(train) < OVERFIT_MIN_POINTS or len(val) < OVERFIT_MIN_POINTS:
         return
-    t_first, t_last = train[0][1], train[-1][1]
+    def train_at(step: int) -> float:
+        before = [value for train_step, value in train if train_step <= step]
+        return before[-1] if before else train[0][1]
+
+    t_first, t_last = train_at(val[0][0]), train_at(val[-1][0])
     v_vals = [v for _, v in val if math.isfinite(v)]
     if not v_vals:
         return

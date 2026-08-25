@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
 import json
 import logging
 import os
 import re
 import signal
+import subprocess
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,12 +44,87 @@ MAX_LINE_BYTES = 8192
 @dataclass
 class RunningJob:
     payload: DispatchJob
-    proc: asyncio.subprocess.Process
+    proc: Any
     dir: Path
     started_at: int = 0
     cancel_requested: bool = False
     saw_oom: bool = False
     log_files: dict[str, Any] = field(default_factory=dict)
+    log_offsets: dict[str, int] = field(default_factory=dict)
+    runtime_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    adopted: bool = False
+
+
+def _process_identity(pid: int) -> str | None:
+    """Stable-enough process birth identity used to reject PID reuse."""
+    proc_stat = Path(f"/proc/{pid}/stat")
+    try:
+        # Linux field 22 is process start time in clock ticks.
+        return "linux:" + proc_stat.read_text().split()[21]
+    except (OSError, IndexError):
+        pass
+    try:
+        result = subprocess.run(  # noqa: S603
+            ["/bin/ps", "-o", "lstart=", "-p", str(pid)],
+            check=False, capture_output=True, text=True, timeout=1,
+        )
+        value = result.stdout.strip()
+        return "ps:" + value if value else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _pid_matches(pid: int, identity: str | None) -> bool:
+    if not identity:
+        return False
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return _process_identity(pid) == identity
+
+
+def _lease_is_held(path: Path) -> bool:
+    """A unique flock is the portable process-birth identity for the wrapper."""
+    try:
+        with open(path, "a+b") as lease:
+            try:
+                fcntl.flock(lease.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(lease.fileno(), fcntl.LOCK_UN)
+            return False
+    except OSError:
+        return False
+
+
+class AdoptedProcess:
+    """Small asyncio.Process-compatible view of a surviving wrapper process."""
+
+    def __init__(self, pid: int, identity: str | None, result_path: Path, lease_path: Path):
+        self.pid = pid
+        self.identity = identity
+        self.result_path = result_path
+        self.lease_path = lease_path
+
+    def _result_code(self) -> int | None:
+        try:
+            return int(json.loads(self.result_path.read_text())["exit_code"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    @property
+    def returncode(self) -> int | None:
+        code = self._result_code()
+        if code is not None:
+            return code
+        alive = _pid_matches(self.pid, self.identity) or _lease_is_held(self.lease_path)
+        return None if alive else 255
+
+    async def wait(self) -> int:  # noqa: ASYNC110 - polling an external adopted PID
+        while self.returncode is None:  # noqa: ASYNC110
+            await asyncio.sleep(0.2)
+        return self.returncode or 0
 
 
 class RunnerManager:
@@ -56,9 +134,66 @@ class RunnerManager:
         self.seqreg = seqreg
         self.running: dict[str, RunningJob] = {}  # job_id -> RunningJob
         self._exit_tasks: dict[str, asyncio.Task] = {}
+        self._recovered_exited: list[dict[str, Any]] = []
         # called with (job_id, run_id) after a terminal status is reported;
         # main wires this to tb/ckpt final-flush
         self.on_terminal: Callable[[str, str], None] | None = None
+
+    async def recover_jobs(self) -> int:
+        """Adopt surviving bare-process wrappers from durable runtime metadata."""
+        recovered = 0
+        for runtime in self.jobs_dir.glob("*/attempt-*/runtime.json"):
+            try:
+                meta = json.loads(runtime.read_text())
+                if meta.get("finished_at") or not meta.get("payload"):
+                    continue
+                payload = DispatchJob.model_validate(meta["payload"])
+                job = payload.job
+                if job.id in self.running:
+                    continue
+                pid = int(meta["pid"])
+                identity = meta.get("process_identity")
+                result_path = runtime.parent / "process_result.json"
+                lease_path = runtime.parent / "process.lease"
+                if not (_pid_matches(pid, identity) or _lease_is_held(lease_path)):
+                    code: int | None = None
+                    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                        code = int(json.loads(result_path.read_text())["exit_code"])
+                    self._recovered_exited.append({
+                        "job_id": job.id, "attempt": payload.attempt, "exit_code": code,
+                    })
+                    continue
+                stdout_path = runtime.parent / "stdout.log"
+                stderr_path = runtime.parent / "stderr.log"
+                stdout_path.touch(exist_ok=True)
+                stderr_path.touch(exist_ok=True)
+                rj = RunningJob(
+                    payload=payload,
+                    proc=AdoptedProcess(pid, identity, result_path, lease_path),
+                    dir=runtime.parent,
+                    started_at=int(meta.get("started_at") or now_ms()),
+                    log_files={
+                        "stdout": open(stdout_path, "ab", buffering=0),  # noqa: ASYNC230,SIM115
+                        "stderr": open(stderr_path, "ab", buffering=0),  # noqa: ASYNC230,SIM115
+                    },
+                    log_offsets={
+                        k: int(v) for k, v in (meta.get("log_offsets") or {}).items()
+                        if k in ("stdout", "stderr")
+                    },
+                    adopted=True,
+                )
+                self.running[job.id] = rj
+                rj.readers = [  # type: ignore[attr-defined]
+                    asyncio.create_task(self._tail_file(rj, stdout_path, "stdout")),
+                    asyncio.create_task(self._tail_file(rj, stderr_path, "stderr")),
+                ]
+                self._exit_tasks[job.id] = asyncio.create_task(self._wait_and_finish(rj))
+                recovered += 1
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                log.warning("cannot recover runtime metadata %s: %s", runtime, e)
+        if recovered:
+            log.info("adopted %d surviving job process(es)", recovered)
+        return recovered
 
     # ------------------------------------------------------------ dispatch
 
@@ -116,8 +251,12 @@ class RunnerManager:
             )
             return
 
-        stdout_f = open(job_dir / "stdout.log", "a", encoding="utf-8", buffering=1)  # noqa: ASYNC230,SIM115  (open for the job's lifetime)
-        stderr_f = open(job_dir / "stderr.log", "a", encoding="utf-8", buffering=1)  # noqa: ASYNC230,SIM115
+        stdout_path = job_dir / "stdout.log"
+        stderr_path = job_dir / "stderr.log"
+        stdout_offset = stdout_path.stat().st_size if stdout_path.exists() else 0  # noqa: ASYNC240
+        stderr_offset = stderr_path.stat().st_size if stderr_path.exists() else 0  # noqa: ASYNC240
+        stdout_f = open(stdout_path, "ab", buffering=0)  # noqa: ASYNC230,SIM115
+        stderr_f = open(stderr_path, "ab", buffering=0)  # noqa: ASYNC230,SIM115
 
         is_docker = job.runner.value == "docker"
         if is_docker and not job.image:
@@ -130,20 +269,34 @@ class RunnerManager:
             return
 
         if is_docker:
-            argv = self._docker_argv(job, env, payload, job_dir)
+            inner_argv = self._docker_argv(job, env, payload, job_dir)
             spawn_cwd = None         # docker -w handles the in-container workdir
+            spawn_env = None         # docker passes controlled job env via -e flags
         else:
-            argv = job.command
+            inner_argv = job.command
             spawn_cwd = cwd
+            spawn_env = env
+
+        result_path = job_dir / "process_result.json"
+        lease_path = job_dir / "process.lease"
+        result_path.unlink(missing_ok=True)
+        # Both process and Docker jobs use the durable wrapper. A job-level
+        # PYTHONPATH may make the agent package undiscoverable, so invoke it by
+        # absolute file path instead of ``python -m``.
+        wrapper_path = Path(__file__).with_name("exec_wrapper.py")
+        argv = [
+            sys.executable, str(wrapper_path),
+            "--result", str(result_path), "--lease", str(lease_path), "--", *inner_argv,
+        ]
 
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=spawn_cwd,
-                env=None if is_docker else env,   # docker passes env via -e flags
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=not is_docker,  # docker kill targets the container, not a pgid
+                env=spawn_env,
+                stdout=stdout_f,
+                stderr=stderr_f,
+                start_new_session=True,
             )
         except (FileNotFoundError, PermissionError, OSError) as e:
             await self._log_line(job.id, payload.attempt, "stderr", f"[gpuctl] spawn failed: {e}")
@@ -160,23 +313,26 @@ class RunnerManager:
             dir=job_dir,
             started_at=now_ms(),
             log_files={"stdout": stdout_f, "stderr": stderr_f},
+            log_offsets={"stdout": stdout_offset, "stderr": stderr_offset},
         )
         self.running[job.id] = rj
-        (job_dir / "runtime.json").write_text(
-            json.dumps(
-                {
-                    "job_id": job.id,
-                    "attempt": payload.attempt,
-                    "run_id": payload.run_id,
-                    "pid": proc.pid,
-                    "pgid": proc.pid,
-                    "command": job.command,
-                    "cwd": cwd,
-                    "started_at": rj.started_at,
-                },
-                indent=2,
-            )
-        )
+        runtime_path = job_dir / "runtime.json"
+        persisted_payload = payload.model_copy(update={"token_sdk": None})
+        runtime_path.write_text(json.dumps({
+            "job_id": job.id,
+            "attempt": payload.attempt,
+            "run_id": payload.run_id,
+            "pid": proc.pid,
+            "pgid": proc.pid,
+            "process_identity": _process_identity(proc.pid),
+            "command": job.command,
+            "cwd": cwd,
+            "started_at": rj.started_at,
+            "payload": persisted_payload.model_dump(mode="json"),
+            "log_offsets": rj.log_offsets,
+        }, indent=2))
+        with contextlib.suppress(OSError):
+            runtime_path.chmod(0o600)
 
         from gpuctl_agent.envsnap import capture
 
@@ -184,8 +340,8 @@ class RunnerManager:
 
         await self._report(job.id, payload.attempt, "RUNNING", env_snapshot=snap)
         rj.readers = [  # type: ignore[attr-defined]
-            asyncio.create_task(self._pump(rj, proc.stdout, "stdout")),
-            asyncio.create_task(self._pump(rj, proc.stderr, "stderr")),
+            asyncio.create_task(self._tail_file(rj, stdout_path, "stdout")),
+            asyncio.create_task(self._tail_file(rj, stderr_path, "stderr")),
         ]
         self._exit_tasks[job.id] = asyncio.create_task(self._wait_and_finish(rj))
 
@@ -220,6 +376,50 @@ class RunnerManager:
                 last_flush = now_ms()
         if pending:
             await self._flush_lines(rj, name, pending)
+
+    async def _tail_file(self, rj: RunningJob, path: Path, name: str) -> None:
+        """Tail a persistent child-output file and persist the delivered offset."""
+        pending: list[str] = []
+        pending_offset = rj.log_offsets.get(name, 0)
+        last_flush = now_ms()
+        with open(path, "rb") as source:  # noqa: ASYNC230
+            source.seek(pending_offset)
+            while True:
+                raw = source.readline()
+                if raw:
+                    line = raw.decode(errors="replace").rstrip("\n")
+                    if len(line) > MAX_LINE_BYTES:
+                        line = line[:MAX_LINE_BYTES] + " ...[truncated]"
+                    if OOM_PATTERN.search(line):
+                        rj.saw_oom = True
+                    pending.append(line)
+                    pending_offset = source.tell()
+                    if len(pending) >= 200 or now_ms() - last_flush > 1000:
+                        await self._flush_lines(rj, name, pending)
+                        pending = []
+                        rj.log_offsets[name] = pending_offset
+                        await self._update_runtime(rj, {"log_offsets": rj.log_offsets})
+                        last_flush = now_ms()
+                    continue
+                if rj.proc.returncode is not None:
+                    if pending:
+                        await self._flush_lines(rj, name, pending)
+                        rj.log_offsets[name] = pending_offset
+                        await self._update_runtime(rj, {"log_offsets": rj.log_offsets})
+                    return
+                await asyncio.sleep(0.1)
+
+    async def _update_runtime(self, rj: RunningJob, patch: dict[str, Any]) -> None:
+        runtime = rj.dir / "runtime.json"
+        async with rj.runtime_lock:
+            try:
+                meta = json.loads(runtime.read_text())
+                meta.update(patch)
+                tmp = runtime.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(meta, indent=2))
+                os.replace(tmp, runtime)
+            except (OSError, ValueError) as e:
+                log.warning("runtime metadata update failed for %s: %s", rj.payload.job.id, e)
 
     async def _flush_lines(self, rj: RunningJob, stream: str, lines: list[str]) -> None:
         key = f"logs:{rj.payload.job.id}:{stream}"
@@ -267,6 +467,8 @@ class RunnerManager:
             status, reason = "SUCCEEDED", ""
         elif rj.cancel_requested:
             status, reason = "CANCELLED", "CANCELLED"
+        elif rj.adopted and exit_code == 255:
+            status, reason = "FAILED", "LOST"
         else:
             status = "FAILED"
             if rj.saw_oom:
@@ -275,13 +477,9 @@ class RunnerManager:
                 reason = f"SIGNAL({-exit_code})"
             else:
                 reason = "EXIT_CODE"
-        runtime = rj.dir / "runtime.json"
-        try:
-            meta = json.loads(runtime.read_text())
-            meta.update({"finished_at": now_ms(), "exit_code": exit_code})
-            runtime.write_text(json.dumps(meta, indent=2))
-        except OSError:
-            pass
+        await self._update_runtime(
+            rj, {"finished_at": now_ms(), "exit_code": exit_code}
+        )
         # EVALUATE jobs have a stronger success contract than ordinary commands:
         # exit 0 without a valid result must fail instead of stranding the
         # server-side Evaluation in QUEUED forever.
@@ -420,9 +618,7 @@ class RunnerManager:
                 for j, rj in self.running.items()
                 if rj.proc.returncode is None
             ],
-            "exited": [],  # processes that exited while offline are reaped in-process;
-            # v0.1 keeps only live state; terminal during offline is reported
-            # by _wait_and_finish through the spool (job_status is spooled).
+            "exited": list(self._recovered_exited),
         }
 
     async def shutdown(self) -> None:

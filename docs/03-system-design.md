@@ -313,7 +313,7 @@ Rollup Worker：每 60s 执行一次 `INSERT INTO ... SELECT ... GROUP BY` + `DE
 
 ### 5.1 通道
 
-单条 WebSocket：`wss://<server>/api/v1/agent/ws?token=<agent_token>`。agent 作 client 主动外连（穿透 NAT）。所有帧为 JSON，含 `type` 字段多路复用。应用层心跳 25s（防中间设备 idle 断连）。
+单条 WebSocket：`wss://<server>/api/v1/agent/ws`，凭据仅通过 `Authorization: Bearer <agent_token>` 请求头发送，避免 URL/访问日志泄漏。agent 作 client 主动外连（穿透 NAT）。所有帧为 JSON，含 `type` 字段多路复用。应用层心跳 25s（防中间设备 idle 断连）。
 
 ### 5.2 消息类型
 
@@ -592,7 +592,7 @@ NodeMonitor ──WS──┘        │
 | 认证 | 单用户多 token：`server.yaml` 配置 `[{name, token_hash, scope: read/write/agent/sdk}]`；REST/WS/MCP 统一 Bearer；MCP/REST 的 write scope 才有 submit/cancel |
 | 传输 | 信任网络（LAN/Tailscale）可明文 HTTP；跨网必须 TLS——推荐 Tailscale 兜底，或 Caddy 自动证书反代 |
 | 命令注入 | job command 来自"拥有者本人"（个人产品定位），不做多租户隔离；但 Web UI 表单模式对参数做 shell 转义，yaml 模式原样传递并明示风险 |
-| 数据备份 | `gpuctl server backup` → SQLite 在线备份 API + 日志目录打包；可选 litestream 持续复制到外部目录 |
+| 数据备份 | `gpuctl backup` 在线备份 Server SQLite；在每台 Agent 主机运行 `gpuctl backup-agent` 归档完整 jobs 日志/runtime 与离线 spool。分体部署必须同时保留两类备份；可选 litestream 持续复制 SQLite 到外部目录 |
 | 部署 | `deploy/systemd/gpuplane-server.service` / `gpuplane-agent.service`（user service + linger）；升级 = `git pull && uv sync --frozen --no-dev && systemctl --user restart` |
 
 ---

@@ -6,14 +6,19 @@ launch the daemons on this host.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import shlex
 import subprocess
+import tarfile
 import time
 from collections.abc import Iterable
 from pathlib import Path
 
 import typer
+import yaml
 from rich.console import Console
 from rich.table import Table
 
@@ -79,6 +84,45 @@ def backup():
     """Trigger an online SQLite backup on the server (<data_dir>/backups/)."""
     r = client().post("/admin/backup")
     console.print(f"[green]backup[/] {r['backup']}  ({r['size_bytes'] / 1024:.0f} KiB)")
+
+
+def _create_agent_backup(data_dir: Path, jobs_dir: Path, destination: Path) -> Path:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    manifest = json.dumps({
+        "created_at": int(time.time() * 1000),
+        "jobs_dir": str(jobs_dir), "agent_data_dir": str(data_dir),
+        "contains": ["jobs", "spool"],
+    }, indent=2).encode()
+    with tarfile.open(destination, "w:gz") as archive:
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(manifest)
+        info.mode = 0o600
+        archive.addfile(info, io.BytesIO(manifest))
+        if jobs_dir.exists():
+            archive.add(jobs_dir, arcname="jobs", recursive=True)
+        spool = data_dir / "spool"
+        if spool.exists():
+            archive.add(spool, arcname="spool", recursive=True)
+    with contextlib.suppress(OSError):
+        destination.chmod(0o600)
+    return destination
+
+
+@app.command("backup-agent")
+def backup_agent(config: str = typer.Option("", "--config"),
+                 output: Path | None = typer.Option(None, "--output")):
+    """Archive full Agent job logs/runtime metadata and the offline spool locally."""
+    from datetime import datetime
+
+    from gpuctl_agent.config import load_config
+
+    cfg = load_config(config or None)
+    dest = output or (
+        Path(cfg.data_dir) / "backups"
+        / f"gpuctl-agent-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.tar.gz"
+    )
+    archive = _create_agent_backup(Path(cfg.data_dir), Path(cfg.jobs_dir), dest.expanduser())
+    console.print(f"[green]agent backup[/] {archive}  ({archive.stat().st_size / 1024:.0f} KiB)")
 
 
 # ---------------------------------------------------------------- status / nodes
@@ -354,13 +398,55 @@ def checkpoints(run_id: str):
 # ---------------------------------------------------------------- import-run (M5)
 
 
+def _discover_import_metadata(root: Path) -> dict:
+    metadata: dict = {"imported_from": str(root)}
+    for name in (
+        "config.yaml", "config.yml", "config.json", "training_args.json",
+        "args.json", "hparams.yaml", "hparams.yml",
+    ):
+        path = root / name
+        if not path.is_file():
+            continue
+        try:
+            parsed = yaml.safe_load(path.read_text())
+        except (OSError, ValueError, yaml.YAMLError):
+            continue
+        if isinstance(parsed, dict):
+            metadata["source_config"] = parsed
+            metadata["source_config_file"] = name
+            break
+    for name in ("command.txt", "args.txt", "argv.txt"):
+        path = root / name
+        if path.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                metadata["argv"] = shlex.split(path.read_text())
+                metadata["argv_file"] = name
+            break
+    logs: list[dict] = []
+    for name in ("stdout.log", "stderr.log", "train.log", "output.log"):
+        path = root / name
+        if not path.is_file():
+            continue
+        with contextlib.suppress(OSError):
+            raw = path.read_bytes()
+            logs.append({
+                "path": str(path), "size_bytes": len(raw),
+                "line_count": raw.count(b"\n"),
+                "tail": raw[-4096:].decode(errors="replace"),
+            })
+    if logs:
+        metadata["imported_logs"] = logs
+    return metadata
+
+
 @app.command("import-run")
 def import_run(path: Path = typer.Argument(..., help="existing training output dir"),
                name: str = typer.Option("", "--name", "-n"),
                project: str = typer.Option("default", "--project"),
                experiment: str = typer.Option("", "--experiment"),
-               tb_dir: str = typer.Option("", "--tb-dir", help="override TB event dir")):
-    """Import a completed local training run (TB events + checkpoints) as an IMPORTED run."""
+               tb_dir: str = typer.Option("", "--tb-dir", help="override TB event dir"),
+               force_new: bool = typer.Option(False, "--force-new")):
+    """Import TB, config/argv, checkpoint, and log metadata as an IMPORTED run."""
     from gpuctl_tbreader import TbDirTailer, find_event_dirs
 
     root = path.expanduser().resolve()
@@ -372,9 +458,23 @@ def import_run(path: Path = typer.Argument(..., help="existing training output d
     for r in roots:
         event_dirs.extend(find_event_dirs(r))
     c = client()
-    run = c.post("/runs", json={"name": name or root.name, "project": project,
-                                "experiment": experiment, "config": {"imported_from": str(root)},
-                                "source": "import"})
+    import_config = _discover_import_metadata(root)
+    run = None
+    if not force_new:
+        for candidate in c.get("/runs?limit=500"):
+            if (candidate.get("source") == "import"
+                    and candidate.get("config", {}).get("imported_from") == str(root)):
+                if candidate.get("status") == "IMPORTED":
+                    console.print(f"[green]already imported[/] run={candidate['id']} from {root}")
+                    return
+                if candidate.get("status") == "RUNNING":
+                    run = candidate
+                    console.print(f"resuming partial import into run {candidate['id']}")
+                    break
+    if run is None:
+        run = c.post("/runs", json={"name": name or root.name, "project": project,
+                                    "experiment": experiment, "config": import_config,
+                                    "source": "import"})
     run_id = run["id"]
     console.print(f"importing into run {run_id} from {root}")
 

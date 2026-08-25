@@ -121,6 +121,115 @@ async def test_runner_cancel_kills_process(tmp_path):
     assert statuses[-1]["status"] == "CANCELLED"
 
 
+async def test_runner_adopts_surviving_process_after_agent_crash(tmp_path):
+    """A new RunnerManager resumes logs/status from the durable wrapper metadata."""
+    first_sent: list[dict] = []
+
+    async def first_send(msg):
+        first_sent.append(msg)
+
+    first = RunnerManager(tmp_path, first_send, SeqRegistry())
+    payload = _dispatch([
+        sys.executable, "-c",
+        "import time; print('before-crash', flush=True); time.sleep(1); "
+        "print('after-crash', flush=True)",
+    ], tmp_path)
+    await first.start_job(
+        payload, server_http="http://x", sdk_token="", cuda_version="", driver=""
+    )
+    await asyncio.sleep(0.25)
+
+    # Simulate only the Agent process disappearing: stop its in-memory tasks and
+    # file handles, but deliberately do not signal the wrapper process group.
+    rj = first.running[payload.job.id]
+    tasks = [first._exit_tasks[payload.job.id], *getattr(rj, "readers", [])]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    for f in rj.log_files.values():
+        f.close()
+    first.running.clear()
+    first._exit_tasks.clear()
+
+    recovered_sent: list[dict] = []
+
+    async def recovered_send(msg):
+        recovered_sent.append(msg)
+
+    restarted = RunnerManager(tmp_path, recovered_send, SeqRegistry())
+    import json
+
+    from gpuctl_agent.runner import _lease_is_held, _pid_matches
+    meta = json.loads((tmp_path / "job_test1" / "attempt-1" / "runtime.json").read_text())
+    assert _pid_matches(meta["pid"], meta["process_identity"]) or _lease_is_held(
+        tmp_path / "job_test1" / "attempt-1" / "process.lease"
+    )
+    recovered = await restarted.recover_jobs()
+    assert recovered == 1, restarted.local_state()
+    assert restarted.local_state()["running"][0]["job_id"] == payload.job.id
+    for _ in range(50):
+        if payload.job.id not in restarted.running:
+            break
+        await asyncio.sleep(0.1)
+
+    statuses = [m for m in recovered_sent if m["type"] == "job_status"]
+    assert statuses[-1]["status"] == "SUCCEEDED"
+    lines = [line for m in recovered_sent if m["type"] == "log_batch" for line in m["lines"]]
+    assert "after-crash" in lines
+
+
+async def test_runner_adopts_surviving_docker_wrapper(tmp_path, monkeypatch):
+    """Docker jobs use the same durable wrapper, so an Agent restart doesn't
+    lose the container client's exit status or strand the server-side job."""
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    from gpuctl_common.enums import RunnerType
+
+    payload = _dispatch(["unused"], tmp_path)
+    payload.job.runner = RunnerType.DOCKER
+    payload.job.image = "test-image"
+    monkeypatch.setattr(
+        RunnerManager,
+        "_docker_argv",
+        staticmethod(lambda *_: [
+            sys.executable, "-c", "import time; time.sleep(.8); print('docker-done')"
+        ]),
+    )
+    first = RunnerManager(tmp_path, send, SeqRegistry())
+    await first.start_job(
+        payload, server_http="http://x", sdk_token="", cuda_version="", driver=""
+    )
+    await asyncio.sleep(0.2)
+
+    rj = first.running[payload.job.id]
+    tasks = [first._exit_tasks[payload.job.id], *getattr(rj, "readers", [])]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    for f in rj.log_files.values():
+        f.close()
+    first.running.clear()
+    first._exit_tasks.clear()
+
+    recovered_sent: list[dict] = []
+
+    async def recovered_send(msg):
+        recovered_sent.append(msg)
+
+    restarted = RunnerManager(tmp_path, recovered_send, SeqRegistry())
+    assert await restarted.recover_jobs() == 1
+    for _ in range(50):
+        if payload.job.id not in restarted.running:
+            break
+        await asyncio.sleep(0.1)
+    statuses = [m for m in recovered_sent if m["type"] == "job_status"]
+    assert statuses[-1]["status"] == "SUCCEEDED"
+    assert statuses[-1]["exit_code"] == 0
+
+
 async def test_runner_failure_exit_code(tmp_path):
     sent: list[dict] = []
 

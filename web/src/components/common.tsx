@@ -24,12 +24,19 @@ export function usePollResult<T>(fn: () => Promise<T>, ms: number, deps: unknown
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     let alive = true;
-    const tick = () => fn()
-      .then((r) => { if (alive) { setData(r); setError(null); setLoading(false); } })
-      .catch((e) => { if (alive) { setError(e instanceof Error ? e.message : String(e)); setLoading(false); } });
-    tick();
-    const timer = setInterval(tick, ms);
-    return () => { alive = false; clearInterval(timer); };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      try {
+        const result = await fn();
+        if (alive) { setData(result); setError(null); setLoading(false); }
+      } catch (e) {
+        if (alive) { setError(e instanceof Error ? e.message : String(e)); setLoading(false); }
+      } finally {
+        if (alive) timer = setTimeout(tick, ms);
+      }
+    };
+    void tick();
+    return () => { alive = false; if (timer) clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   return { data, error, loading };

@@ -213,7 +213,11 @@ class Scheduler:
                 if len(running) < CPU_ONLY_LANE_LIMIT:
                     return node, [], []
                 continue
-            slots = [s for s in await store.list_slots(db, node.id) if s.owner_job_id is None]
+            valid_gpu_indexes = {gpu.index for gpu in node.hardware.gpus}
+            slots = [
+                s for s in await store.list_slots(db, node.id)
+                if s.owner_job_id is None and s.gpu_index in valid_gpu_indexes
+            ]
             if len(slots) >= job.resources.gpu:
                 picked = slots[: job.resources.gpu]
                 return node, [s.id for s in picked], [s.gpu_index for s in picked]

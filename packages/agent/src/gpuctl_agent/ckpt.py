@@ -2,7 +2,7 @@
 
 - debounce: a candidate must have stable (size, mtime) for STABLE_S before registration
   (large checkpoints take minutes to write);
-- fingerprint = sha1(size + mtime + head 1MB + tail 1MB) per file (fast, not a full hash);
+- fingerprint = sha256(size + head 1MB + tail 1MB) per file (fast, not a full hash);
 - step extraction: `checkpoint-<step>` / `ckpt-<step>` dir names, or HF trainer_state.json.
 """
 
@@ -42,8 +42,7 @@ class _Watch:
 
 def _fingerprint_file(p: Path) -> tuple[str, int]:
     size = p.stat().st_size
-    mtime = p.stat().st_mtime
-    h = hashlib.sha1(f"{size}:{mtime}".encode())
+    h = hashlib.sha256(str(size).encode())
     with open(p, "rb") as f:
         h.update(f.read(1024 * 1024))
         if size > 1024 * 1024:
@@ -53,13 +52,13 @@ def _fingerprint_file(p: Path) -> tuple[str, int]:
 
 
 def _fingerprint_dir(p: Path) -> tuple[str, int]:
-    h = hashlib.sha1()
+    h = hashlib.sha256()
     total = 0
     files = sorted(f for f in p.rglob("*") if f.is_file() and not f.name.endswith(SKIP_SUFFIXES))
     for f in files:
-        st = f.stat()
-        h.update(f"{f.name}:{st.st_size}:{st.st_mtime}".encode())
-        total += st.st_size
+        digest, size = _fingerprint_file(f)
+        h.update(f"{f.relative_to(p)}:{digest}".encode())
+        total += size
     return h.hexdigest(), total
 
 
@@ -101,7 +100,7 @@ class CkptWatcher:
                 continue
             for p in self._iter_candidates(dp, run_id=run_id):
                 try:
-                    w.primed[str(p)] = self._stat_of(p)
+                    w.primed[str(p.resolve())] = self._stat_of(p)  # noqa: ASYNC240
                 except OSError:
                     continue
         self.watches[run_id] = w
@@ -144,12 +143,12 @@ class CkptWatcher:
             if not d.exists():
                 continue
             for p in self._iter_candidates(d, run_id=w.run_id):
-                current.add(str(p))
+                key = str(p.resolve())  # noqa: ASYNC240 - canonical artifact ownership path
+                current.add(key)
                 try:
                     st_size, st_mtime = self._stat_of(p)
                 except OSError:
                     continue
-                key = str(p)
                 prev = w.candidates.get(key)
                 if prev is None or prev[0] != st_size or prev[1] != st_mtime:
                     w.candidates[key] = (st_size, st_mtime, now_mono)

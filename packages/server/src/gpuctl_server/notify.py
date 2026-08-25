@@ -31,6 +31,7 @@ _NTFY_TAGS = {
 }
 
 TIMEOUT_S = 5.0
+MAX_PENDING = 100
 
 
 def configure(hooks: list[WebhookConfig]) -> None:
@@ -49,6 +50,9 @@ def notify_event(event: Event) -> None:
         return
     for hook in _hooks:
         if _matches(hook, event):
+            if len(_pending) >= MAX_PENDING:
+                log.warning("webhook queue full (%d); dropping %s", MAX_PENDING, event.type)
+                return
             task = loop.create_task(_deliver(hook, event))
             _pending.add(task)
             task.add_done_callback(_pending.discard)

@@ -95,6 +95,18 @@ class ServerClient:
     async def get_node(self, node_id: str) -> dict:
         return await self._get(f"/nodes/{node_id}")
 
+    async def get_node_status(self, node_id: str) -> dict:
+        import time
+
+        node = await self.get_node(node_id)
+        snapshot = await self._get(f"/nodes/{node_id}/snapshot")
+        heartbeat = node.get("last_heartbeat_at")
+        return {
+            **node,
+            "metrics_snapshot": snapshot.get("metrics", {}),
+            "heartbeat_age_ms": max(0, int(time.time() * 1000) - heartbeat) if heartbeat else None,
+        }
+
     async def list_jobs(self, status: str | None = None, limit: int = 200) -> list[dict]:
         return await self._get("/jobs", status=status, limit=limit)
 

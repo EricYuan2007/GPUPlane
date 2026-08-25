@@ -113,6 +113,17 @@ def test_list_jobs_status_filter():
     assert "status=RUNNING" in seen["url"] and "limit=10" in seen["url"]
 
 
+def test_get_node_status_includes_snapshot_and_heartbeat_age():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/snapshot"):
+            return httpx.Response(200, json={"metrics": {"gpu0.utilization": {"value": 50}}})
+        return httpx.Response(200, json={"id": "nd_1", "last_heartbeat_at": 1})
+
+    out = _call(build_mcp(_client(handler)), "get_node_status", node_id="nd_1")
+    assert out["metrics_snapshot"]["gpu0.utilization"]["value"] == 50
+    assert out["heartbeat_age_ms"] > 0
+
+
 def test_diagnose_run_returns_semantic_json():
     body = {"run_id": "r", "primary_metric": "acc", "convergence": {"best": 0.9},
             "next_actions": [{"tool": "get_best_checkpoint", "args": {}}]}

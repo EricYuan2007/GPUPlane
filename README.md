@@ -184,10 +184,11 @@ monorepo：`packages/{common,server,agent,sdk,cli,mcp,tbreader}` + `web/` + `exa
 
 ```bash
 uv run gpuctl backup             # 在线备份 SQLite 到 <data_dir>/backups/
+uv run gpuctl backup-agent       # 在每台 Agent 主机归档完整 job 日志/runtime/spool
 # 常驻运行见 deploy/systemd/（user unit + enable-linger）
 uv run gpuctl job retry <id>     # 失败任务重新排队
 uv run gpuctl job cancel <id>    # SIGTERM → 5s → SIGKILL（整进程组）
-uv run pytest tests/ -q          # Python 测试（121 个用例）
+uv run pytest tests/ -q          # Python 测试（当前 141 个用例）
 cd web && pnpm test:e2e          # 浏览器 smoke（2 个用例）
 uv run ruff check . && uv run mypy
 ```

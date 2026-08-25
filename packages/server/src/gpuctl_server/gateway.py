@@ -372,6 +372,7 @@ async def finalize_job(
         await store.free_slots_for_job(db, job_id)
         if run_id:
             await store.update_run(db, run_id, status=RunStatus.FAILED.value, finished_at=now_ms())
+            await store.revoke_run_ingest_tokens(db, run_id)
         await detector.emit(
             db,
             ctx.bus,
@@ -427,30 +428,41 @@ async def _on_reconcile(ctx: AppCtx, node_id: str, m: ReconcileMsg) -> None:
     db = ctx.db
     agent_running = {(r.get("job_id"), r.get("attempt")) for r in m.running}
     agent_exited = {(e.get("job_id"), e.get("attempt")): e.get("exit_code") for e in m.exited}
-    lost = await db.fetchall(
-        "SELECT * FROM jobs WHERE node_id=? AND status=?", (node_id, JobStatus.LOST.value)
+    tracked = await db.fetchall(
+        "SELECT * FROM jobs WHERE node_id=? AND status IN (?,?,?)",
+        (
+            node_id,
+            JobStatus.LOST.value,
+            JobStatus.RUNNING.value,
+            JobStatus.DISPATCHING.value,
+        ),
     )
-    for row in lost:
+    for row in tracked:
         job = store._job_from_row(row)
         key = (job.id, job.attempt)
         if key in agent_running:
-            await store.update_job_status(db, job.id, JobStatus.RUNNING)
+            recovered = job.status != JobStatus.RUNNING
+            if recovered:
+                await store.update_job_status(
+                    db, job.id, JobStatus.RUNNING, dispatch_sent_at=None
+                )
             rows = await db.fetchall(
                 "SELECT id FROM runs WHERE job_id=? AND attempt=?", (job.id, job.attempt)
             )
             for r in rows:
                 await store.update_run(db, r["id"], status=RunStatus.RUNNING.value)
-            await detector.emit(
-                db,
-                ctx.bus,
-                Event(
-                    type=EventType.AGENT_RECONNECTED,
-                    severity=EventSeverity.INFO,
-                    job_id=job.id,
-                    node_id=node_id,
-                    message=f"Job {job.name} recovered to RUNNING after reconcile",
-                ),
-            )
+            if recovered:
+                await detector.emit(
+                    db,
+                    ctx.bus,
+                    Event(
+                        type=EventType.AGENT_RECONNECTED,
+                        severity=EventSeverity.INFO,
+                        job_id=job.id,
+                        node_id=node_id,
+                        message=f"Job {job.name} recovered to RUNNING after reconcile",
+                    ),
+                )
             if job.cancel_requested and (conn := ctx.agents.get(node_id)):
                 with contextlib.suppress(Exception):
                     async with conn.lock:
@@ -464,10 +476,18 @@ async def _on_reconcile(ctx: AppCtx, node_id: str, m: ReconcileMsg) -> None:
                 job.id,
                 final,
                 exit_code=code,
-                failure_reason="" if code == 0 else FailureReason.EXIT_CODE.value,
+                failure_reason=(
+                    "" if code == 0 else
+                    FailureReason.LOST.value if code is None else FailureReason.EXIT_CODE.value
+                ),
                 run_id=run_id,
             )
         else:
+            # A DISPATCHING frame can still be in flight. Its persisted timeout
+            # owns the decision to requeue; failing it here can race a late ACK
+            # and start the same job twice.
+            if job.status == JobStatus.DISPATCHING:
+                continue
             # agent knows nothing about it: process is gone with the disconnect
             final = JobStatus.CANCELLED if job.cancel_requested else JobStatus.FAILED
             reason = FailureReason.CANCELLED if job.cancel_requested else FailureReason.LOST

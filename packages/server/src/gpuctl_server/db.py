@@ -22,6 +22,11 @@ from typing import Any
 import aiosqlite
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  applied_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
@@ -241,8 +246,16 @@ class Database:
         cols = {r[1] for r in await (await self._c().execute("PRAGMA table_info(jobs)")).fetchall()}
         if "image" not in cols:
             await self._c().execute("ALTER TABLE jobs ADD COLUMN image TEXT NOT NULL DEFAULT ''")
+        await self._c().execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) "
+            "VALUES (1, CAST(strftime('%s','now') AS INTEGER)*1000)"
+        )
         if "dispatch_sent_at" not in cols:
             await self._c().execute("ALTER TABLE jobs ADD COLUMN dispatch_sent_at INTEGER")
+        await self._c().execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) "
+            "VALUES (2, CAST(strftime('%s','now') AS INTEGER)*1000)"
+        )
         # Older concurrent writers could leave multiple primaries. Keep the
         # newest one, then make the invariant database-enforced.
         primaries = list(await (
@@ -258,6 +271,10 @@ class Database:
         await self._c().execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_metric_definitions_one_primary "
             "ON metric_definitions(is_primary) WHERE is_primary=1"
+        )
+        await self._c().execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) "
+            "VALUES (3, CAST(strftime('%s','now') AS INTEGER)*1000)"
         )
 
     async def close(self) -> None:
@@ -281,14 +298,16 @@ class Database:
             await self._c().commit()
 
     async def fetchone(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
-        cur = await self._c().execute(sql, params)
-        row = await cur.fetchone()
-        return dict(row) if row is not None else None
+        async with self._write_lock:
+            cur = await self._c().execute(sql, params)
+            row = await cur.fetchone()
+            return dict(row) if row is not None else None
 
     async def fetchall(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
-        cur = await self._c().execute(sql, params)
-        rows = await cur.fetchall()
-        return [dict(r) for r in rows]
+        async with self._write_lock:
+            cur = await self._c().execute(sql, params)
+            rows = await cur.fetchall()
+            return [dict(r) for r in rows]
 
     @asynccontextmanager
     async def tx(self) -> AsyncIterator[aiosqlite.Connection]:

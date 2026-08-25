@@ -84,6 +84,18 @@ async def sync_slots(db: Database, node_id: str, gpus: list[GpuInfo]) -> None:
             " ON CONFLICT(node_id,gpu_index) DO UPDATE SET model=excluded.model, vram_mb=excluded.vram_mb",
             (new_id("slot"), node_id, g.index, g.model, g.vram_mb),
         )
+    valid = [g.index for g in gpus]
+    if valid:
+        marks = ",".join("?" * len(valid))
+        await db.execute(
+            f"DELETE FROM gpu_slots WHERE node_id=? AND gpu_index NOT IN ({marks}) "
+            "AND owner_job_id IS NULL",
+            (node_id, *valid),
+        )
+    else:
+        await db.execute(
+            "DELETE FROM gpu_slots WHERE node_id=? AND owner_job_id IS NULL", (node_id,)
+        )
 
 
 def _node_from_row(row: dict[str, Any]) -> Node:
@@ -547,22 +559,45 @@ async def upsert_metric_def(db: Database, m: MetricDefinition) -> None:
 async def query_node_metrics(
     db: Database, node_id: str, names: list[str] | None, since_ms: int | None, limit: int = 50000
 ) -> list[dict[str, Any]]:
-    conds: list[str] = ["node_id=?"]
-    params: list[Any] = [node_id]
-    if names:
-        conds.append("name IN ({})".format(",".join("?" * len(names))))
-        params.extend(names)
-    if since_ms:
-        conds.append("ts>=?")
-        params.append(since_ms)
-    params.append(limit)
-    rows = await db.fetchall(
-        f"SELECT node_id,ts,name,value FROM node_metrics_raw WHERE {' AND '.join(conds)}"
-        " ORDER BY ts DESC LIMIT ?",
-        tuple(params),
-    )
-    rows.reverse()  # LIMIT clips the OLDEST points; callers get newest ascending
-    return rows
+    now = now_ms()
+    since = since_ms if since_ms is not None else now - 30 * 24 * 3600 * 1000
+    raw_start = max(since, now - 24 * 3600 * 1000)
+    one_min_start = max(since, now - 7 * 24 * 3600 * 1000)
+    five_min_start = max(since, now - 30 * 24 * 3600 * 1000)
+
+    async def fetch(table: str, ts_col: str, value_col: str, start: int,
+                    end: int | None, granularity: str | None = None) -> list[dict[str, Any]]:
+        conds = ["node_id=?", f"{ts_col}>=?"]
+        params: list[Any] = [node_id, start]
+        if end is not None:
+            conds.append(f"{ts_col}<?")
+            params.append(end)
+        if granularity:
+            conds.append("granularity=?")
+            params.append(granularity)
+        if names:
+            conds.append("name IN ({})".format(",".join("?" * len(names))))
+            params.extend(names)
+        return await db.fetchall(
+            f"SELECT node_id,{ts_col} AS ts,name,{value_col} AS value FROM {table} "
+            f"WHERE {' AND '.join(conds)}",
+            tuple(params),
+        )
+
+    rows: list[dict[str, Any]] = []
+    if since < now - 7 * 24 * 3600 * 1000:
+        rows.extend(await fetch(
+            "node_metrics_rollup", "bucket_ts", "last", five_min_start,
+            now - 7 * 24 * 3600 * 1000, "5m",
+        ))
+    if since < now - 24 * 3600 * 1000:
+        rows.extend(await fetch(
+            "node_metrics_rollup", "bucket_ts", "last", one_min_start,
+            now - 24 * 3600 * 1000, "1m",
+        ))
+    rows.extend(await fetch("node_metrics_raw", "ts", "value", raw_start, None))
+    rows.sort(key=lambda row: row["ts"])
+    return rows[-limit:]
 
 
 # ------------------------------------------------------------------ events

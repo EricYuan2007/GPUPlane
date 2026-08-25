@@ -24,7 +24,7 @@ def request_token(request: Request) -> str | None:
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
-    return request.query_params.get("token")
+    return None
 
 
 def scope_of(ctx: AppCtx, token: str | None) -> str | None:

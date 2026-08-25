@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, sseUrl, type LogLine } from "../api";
+import { api, streamSse, type LogLine } from "../api";
 
 const MAX_LINES = 5000;
 
@@ -30,16 +30,19 @@ export function LogView({ jobId, running }: Props) {
   // live SSE
   useEffect(() => {
     if (!running) return;
-    const es = new EventSource(sseUrl(`/jobs/${jobId}/logs/stream?stream=${stream}&include_tail=0`));
-    es.onmessage = (ev) => {
-      const item: LogLine = { stream, seq: 0, ts: Date.now(), line: ev.data };
+    const controller = new AbortController();
+    void streamSse(
+      `/jobs/${jobId}/logs/stream?stream=${stream}&include_tail=0`,
+      (data) => {
+      const item: LogLine = { stream, seq: 0, ts: Date.now(), line: data };
       if (pausedRef.current) {
         pausedBuf.current.push(item);
         return;
       }
       setLines((prev) => (prev.length >= MAX_LINES ? [...prev.slice(-MAX_LINES + 1), item] : [...prev, item]));
-    };
-    return () => es.close();
+      }, controller.signal,
+    ).catch(() => { /* reconnects on the next running-state refresh */ });
+    return () => controller.abort();
   }, [jobId, stream, running]);
 
   const resume = useCallback(() => {
@@ -91,12 +94,7 @@ export function LogView({ jobId, running }: Props) {
       <div ref={box} onScroll={onScroll}
         className="scroll-thin h-[480px] overflow-y-auto rounded border border-(--color-border) bg-black/40 p-2">
         <pre className="mono text-[12px] leading-[1.5] whitespace-pre-wrap break-all">
-          {lines.map((l, i) => (
-            <div key={i} className={l.stream === "stderr" ? "text-red-300/90" : undefined}>
-              {l.line}
-            </div>
-          ))}
-          {lines.length === 0 && <div className="text-(--color-dim)">no logs yet</div>}
+          {lines.length ? lines.map((line) => line.line).join("\n") : "no logs yet"}
         </pre>
       </div>
     </div>

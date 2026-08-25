@@ -59,10 +59,33 @@ export const api = {
   del: <T>(path: string) => req<T>("DELETE", path),
 };
 
-/** SSE endpoints need the token as query param (EventSource can't set headers). */
-export function sseUrl(path: string): string {
-  const sep = path.includes("?") ? "&" : "?";
-  return `/api/v1${path}${sep}token=${encodeURIComponent(getToken())}`;
+/** Stream SSE over fetch so bearer credentials stay out of URLs and access logs. */
+export async function streamSse(
+  path: string, onMessage: (data: string) => void, signal: AbortSignal,
+): Promise<void> {
+  const response = await fetch(`/api/v1${path}`, {
+    headers: { Authorization: `Bearer ${getToken()}` }, signal,
+  });
+  if (!response.ok || !response.body) {
+    throw new ApiError(response.status, "SSE_ERROR", `stream failed: ${response.status}`);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (!signal.aborted) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() ?? "";
+    for (const frame of frames) {
+      const data = frame.split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart())
+        .join("\n");
+      if (data) onMessage(data);
+    }
+  }
 }
 
 // ---------------------------------------------------------------- types

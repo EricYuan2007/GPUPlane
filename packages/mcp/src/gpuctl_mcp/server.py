@@ -75,7 +75,7 @@ def build_mcp(
     async def get_node_status(node_id: Annotated[str, "node id (nd_…)"]) -> dict:
         """Full status of one node: hardware, GPU slots (owner job), latest system
         metrics snapshot, heartbeat age. Use after list_nodes to drill in."""
-        return await client.get_node(node_id)
+        return await client.get_node_status(node_id)
 
     @mcp.tool
     async def list_jobs(

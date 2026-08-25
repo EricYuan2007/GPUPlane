@@ -137,9 +137,13 @@ class Agent:
             await self._shutdown()
 
     async def _connect_once(self) -> None:
-        url = f"{self.cfg.server_url.rstrip('/')}/api/v1/agent/ws?token={self.cfg.token}"
+        url = f"{self.cfg.server_url.rstrip('/')}/api/v1/agent/ws"
         async with websockets.connect(
-            url, ping_interval=20, ping_timeout=20, max_size=16 * 1024 * 1024
+            url,
+            additional_headers={"Authorization": f"Bearer {self.cfg.token}"},
+            ping_interval=20,
+            ping_timeout=20,
+            max_size=16 * 1024 * 1024,
         ) as ws:
             hello = HelloMsg(
                 node_name=self.cfg.node_name,
@@ -157,6 +161,8 @@ class Agent:
             self.ws = ws
             self.node_id = ok.node_id
             self.seqreg.seed(ok.cursors)
+            self.replaying = True
+            await self.runner.recover_jobs()
             log.info(
                 "connected: node=%s (%s), %d ingest cursor(s) seeded, spool=%d stream(s)",
                 self.cfg.node_name,
@@ -165,7 +171,6 @@ class Agent:
                 len(self.spool.pending_streams()),
             )
 
-            self.replaying = True
             # spool FIRST: offline-terminal frames (clean-shutdown cancel, offline
             # exit) are the ground truth — reconcile's pessimistic LOST finalize
             # would run before them and drop them (finalize skips terminal jobs),

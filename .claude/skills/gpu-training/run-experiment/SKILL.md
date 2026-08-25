@@ -35,7 +35,7 @@ with a task handle — training runs for minutes to hours; do not wait inline.
    `RUNNING`. If it stays `QUEUED` for minutes with free GPUs, something is
    wrong with the agent — say so.
 4. **Hand off to monitoring** — once `RUNNING`, a run exists; get its id from
-   `get_run_summary` (or `get_job`'s run link) and tell the user "training
+   `get_job(job_id).run_id`, then call `get_run_summary(run_id)` and tell the user "training
    started, run_id=… — I'll watch it." Then invoke the **monitor-experiment**
    skill (or let the user call it).
 

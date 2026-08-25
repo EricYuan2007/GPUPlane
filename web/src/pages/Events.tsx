@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, fmtTs, sseUrl, type EventItem } from "../api";
+import { api, fmtTs, streamSse, type EventItem } from "../api";
 import { ErrorBanner, Loading, usePollResult } from "../components/common";
 import { FilterBar } from "../components/FilterBar";
 import { PageHeader } from "../components/PageHeader";
@@ -68,16 +68,16 @@ export function Events() {
     if (!live) return;
     setLiveRows([]);
     const q = severity ? `?severity=${severity}` : "";
-    const es = new EventSource(sseUrl(`/events/stream${q}`));
-    es.onmessage = (msg) => {
+    const controller = new AbortController();
+    void streamSse(`/events/stream${q}`, (data) => {
       try {
-        const e = JSON.parse(msg.data) as EventItem;
+        const e = JSON.parse(data) as EventItem;
         if (type && e.type !== type) return;
         if (entity && e.run_id !== entity && e.job_id !== entity && e.node_id !== entity) return;
         setLiveRows((prev) => [e, ...prev].slice(0, MAX_ROWS));
       } catch { /* heartbeat / non-json */ }
-    };
-    return () => es.close();
+    }, controller.signal).catch(() => { /* poll fallback remains active */ });
+    return () => controller.abort();
   }, [live, severity, type, entity]);
 
   const rows = live ? liveRows : (poll.data ?? []);

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 from pathlib import Path
@@ -30,6 +31,9 @@ def load_config(path: str | None = None) -> AgentConfig:
     cfg.jobs_dir = str(Path(cfg.jobs_dir).expanduser())
     Path(cfg.data_dir).mkdir(parents=True, exist_ok=True)
     Path(cfg.jobs_dir).mkdir(parents=True, exist_ok=True)
+    if cfg_path.exists():
+        with contextlib.suppress(OSError):
+            cfg_path.chmod(0o600)
     return cfg
 
 

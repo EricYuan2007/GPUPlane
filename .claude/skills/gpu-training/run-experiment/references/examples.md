@@ -16,7 +16,7 @@ submit_job(
 ```
 
 `train.py` logs `train/loss` and `eval/loss` via the GPUPlane SDK
-(`from gpuctl_sdk import gpuctl; gpuctl.log("train/loss", loss, step=step)`).
+(`from gpuctl import run; run.log({"train/loss": loss}, step=step)`).
 
 ## HuggingFace SFT
 
@@ -46,11 +46,13 @@ Use this to validate the command/paths before burning a GPU slot.
 
 ## OOM-retry pattern
 
-After an OOM, halve the batch and retry the **same** job id:
+After an OOM, change the external config/script first, then retry the **same** job id:
 
 ```
 # (user edits train.py batch_size 8 -> 4)
 retry_job(job_id="job_…")
 ```
 
-`retry_job` re-queues the terminal job in place (new attempt, same id).
+`retry_job` re-queues the stored command in place. If the batch size is embedded
+in the stored command or env, submit a new corrected job instead — retry cannot
+edit those fields and an unchanged OOM will fail again.

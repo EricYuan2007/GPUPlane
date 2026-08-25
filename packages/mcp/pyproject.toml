@@ -3,7 +3,7 @@ name = "gpuctl-mcp"
 version = "0.3.0"
 description = "GPUPlane MCP adapter — exposes the control plane to AI agents (streamable HTTP + stdio)"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
     # fastmcp 3.4.x 钉版（design §11.2 + 01-research §3.1：fastmcp 3.x 依赖 mcp 1.x，

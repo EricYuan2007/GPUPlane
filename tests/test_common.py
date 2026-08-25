@@ -39,6 +39,40 @@ def test_guess_metric_direction():
     assert guess_metric_direction("eval/accuracy") == MetricDirection.MAXIMIZE
     assert guess_metric_direction("f1") == MetricDirection.MAXIMIZE
     assert guess_metric_direction("train/loss") == MetricDirection.MINIMIZE
+
+
+def test_import_run_discovers_config_argv_and_log_metadata(tmp_path):
+    from gpuctl_cli.main import _discover_import_metadata
+
+    (tmp_path / "training_args.json").write_text('{"learning_rate": 0.001, "epochs": 3}')
+    (tmp_path / "command.txt").write_text('python train.py --name "trial one"')
+    (tmp_path / "stdout.log").write_text("start\ndone\n")
+
+    metadata = _discover_import_metadata(tmp_path)
+    assert metadata["source_config"] == {"learning_rate": 0.001, "epochs": 3}
+    assert metadata["argv"] == ["python", "train.py", "--name", "trial one"]
+    assert metadata["imported_logs"][0]["line_count"] == 2
+    assert metadata["imported_logs"][0]["tail"] == "start\ndone\n"
+
+
+def test_agent_backup_contains_logs_runtime_and_spool(tmp_path):
+    import tarfile
+
+    from gpuctl_cli.main import _create_agent_backup
+
+    jobs = tmp_path / "jobs"
+    data = tmp_path / "agent"
+    (jobs / "job_1" / "attempt-1").mkdir(parents=True)
+    (jobs / "job_1" / "attempt-1" / "stdout.log").write_text("training\n")
+    (data / "spool").mkdir(parents=True)
+    (data / "spool" / "events.jsonl").write_text('{"type":"event"}\n')
+    archive = _create_agent_backup(data, jobs, tmp_path / "backup.tar.gz")
+
+    with tarfile.open(archive) as bundle:
+        names = bundle.getnames()
+    assert "manifest.json" in names
+    assert "jobs/job_1/attempt-1/stdout.log" in names
+    assert "spool/events.jsonl" in names
     assert guess_metric_direction("perplexity") == MetricDirection.MINIMIZE
 
 

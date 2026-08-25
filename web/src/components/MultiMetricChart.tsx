@@ -23,12 +23,13 @@ const AX = {
 
 /** Multi-run overlay: aligns each series on the union of steps (null = no point). */
 function align(series: OverlaySeries[]): [number[], ...((number | null)[])[]] {
-  const steps = new Set<number>();
-  for (const s of series) for (const p of s.points) steps.add(p[1] ?? -1);
-  const xs = [...steps].sort((a, b) => a - b);
+  const useSteps = series.every((s) => s.points.every((p) => p[1] != null));
+  const xValues = new Set<number>();
+  for (const s of series) for (const p of s.points) xValues.add(useSteps ? p[1]! : p[0]);
+  const xs = [...xValues].sort((a, b) => a - b);
   const ys = series.map((s) => {
-    const byStep = new Map(s.points.map((p) => [p[1] ?? -1, p[2]]));
-    return xs.map((x) => byStep.get(x) ?? null);
+    const byX = new Map(s.points.map((p) => [useSteps ? p[1]! : p[0], p[2]]));
+    return xs.map((x) => byX.get(x) ?? null);
   });
   return [xs, ...ys];
 }
@@ -36,6 +37,7 @@ function align(series: OverlaySeries[]): [number[], ...((number | null)[])[]] {
 export function MultiMetricChart({ series, height = 260 }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const chart = useRef<uPlot | null>(null);
+  const signature = series.map((s) => `${s.label}:${s.color}`).join("|");
 
   useEffect(() => {
     if (!root.current) return;
@@ -69,7 +71,7 @@ export function MultiMetricChart({ series, height = 260 }: Props) {
       chart.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [height, signature]);
 
   useEffect(() => {
     chart.current?.setData(align(series) as uPlot.AlignedData);

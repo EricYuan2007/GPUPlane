@@ -16,7 +16,7 @@ import math
 from typing import Any
 
 from gpuctl_common.enums import EventType, MetricDirection
-from gpuctl_common.errors import ValidationError
+from gpuctl_common.errors import NotFoundError, ValidationError
 from gpuctl_common.models import (
     CheckpointComparison,
     CheckpointComparisonEntry,
@@ -272,6 +272,10 @@ async def compare_runs(
     direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
 
     runs = [r for r in [await store.get_run(db, rid) for rid in ids] if r is not None]
+    found_run_ids = {run.id for run in runs}
+    missing = [rid for rid in ids if rid not in found_run_ids]
+    if missing:
+        raise NotFoundError(f"runs not found: {missing}")
     evaluations = [
         ev for run in runs for ev in await store.list_evaluations(db, run_id=run.id)
     ]
@@ -329,6 +333,10 @@ async def compare_checkpoints(db: Database, ids: list[str],
     direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
 
     ckpts = [c for c in [await store.get_checkpoint(db, cid) for cid in ids] if c is not None]
+    found_checkpoint_ids = {ckpt.id for ckpt in ckpts}
+    missing = [cid for cid in ids if cid not in found_checkpoint_ids]
+    if missing:
+        raise NotFoundError(f"checkpoints not found: {missing}")
     all_evals = [
         ev for ckpt in ckpts for ev in await store.list_evaluations(db, checkpoint_id=ckpt.id)
     ]
@@ -431,17 +439,17 @@ async def get_best_checkpoint(
             v = ev.metrics[primary_name]
             if best_ev is None:
                 best_ev, best_val = ev, v
-            elif _better(direction, v, best_val):
-                best_ev, best_val = ev, v
-                tied = []  # a new strict best resets the tie set
-            elif v == best_val:
-                # exact tie (rare; e.g. a deterministic sim produces identical
-                # heldout evals) — prefer a healthier run, else just record it
+            elif best_val is not None and math.isclose(
+                v, best_val, rel_tol=1e-9, abs_tol=1e-12
+            ):
                 if await _run_healthier(db, ev.run_id, best_ev.run_id):
                     tied.append(best_ev.checkpoint_id)
                     best_ev, best_val = ev, v
                 else:
                     tied.append(ev.checkpoint_id)
+            elif _better(direction, v, best_val):
+                best_ev, best_val = ev, v
+                tied = []  # a new strict best resets the tie set
     if best_ev is not None:
         ckpt = await store.get_checkpoint(db, best_ev.checkpoint_id)
         return CheckpointRecommendation(metric=primary_name, direction=direction,

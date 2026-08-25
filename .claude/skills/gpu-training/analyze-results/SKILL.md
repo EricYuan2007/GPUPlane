@@ -7,6 +7,8 @@ metadata:
   category: gpu-training
   requires_mcp: gpuctl
 allowed-tools:
+  - mcp__gpuctl__list_jobs
+  - mcp__gpuctl__list_metric_definitions
   - mcp__gpuctl__compare_runs
   - mcp__gpuctl__compare_checkpoints
   - mcp__gpuctl__get_best_checkpoint
@@ -36,6 +38,9 @@ first (otherwise "best" is undefined).
    checkpoints by their **evaluation** results (not training metrics).
    Checkpoints without evaluations show `primary_value=null` — they're
    untested, not worse. The `next_actions` field tells you which to evaluate.
+   If evaluations use different suite/dataset/version values, comparison stops;
+   pass the same `suite`, `dataset`, and `dataset_version` filters instead of
+   ranking incomparable evidence.
 4. **Confirm the best** — `get_best_checkpoint(run_id=…)` (or
    `experiment_id=…`) returns the single recommended checkpoint, preferring
    evaluation results and falling back to training-run best values.

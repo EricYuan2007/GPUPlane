@@ -7,7 +7,7 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Query, WebSocket
+from fastapi import FastAPI, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -95,7 +95,9 @@ def create_app(cfg: ServerConfig) -> FastAPI:
     app.include_router(checkpoints.router, prefix="/api/v1")
 
     @app.websocket("/api/v1/agent/ws")
-    async def agent_ws(websocket: WebSocket, token: str = Query("")) -> None:
+    async def agent_ws(websocket: WebSocket) -> None:
+        auth = websocket.headers.get("authorization", "")
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
         await agent_ws_endpoint(ctx, websocket, token)
 
     web_dist = _web_dist()

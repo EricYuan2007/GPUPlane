@@ -7,6 +7,7 @@ import json
 
 import pytest
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from gpuctl_common.models import ServerConfig, TokenEntry
 from gpuctl_server.app import create_app
@@ -40,8 +41,29 @@ def test_auth_required(client):
     assert client.get("/api/v1/jobs").status_code == 401
     assert client.get("/api/v1/jobs", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/api/v1/jobs", headers=WRITE).status_code == 200
-    # token as query param also works
-    assert client.get("/api/v1/jobs?token=t-read").status_code == 200
+    # Credentials in URLs leak via access logs/history/referrers and are rejected.
+    assert client.get("/api/v1/jobs?token=t-read").status_code == 401
+
+
+def test_agent_websocket_uses_authorization_header(client):
+    from gpuctl_common.models import HardwareInfo
+
+    hello = {
+        "type": "hello", "node_name": "header-auth", "agent_version": "0.3.0",
+        "hardware": HardwareInfo().model_dump(mode="json"), "labels": [],
+    }
+    with client.websocket_connect(
+        "/api/v1/agent/ws", headers={"Authorization": "Bearer t-write"}
+    ) as ws:
+        ws.send_json(hello)
+        assert ws.receive_json()["type"] == "hello_ok"
+
+    with (
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect("/api/v1/agent/ws?token=t-write") as ws,
+    ):
+        ws.send_json(hello)
+        ws.receive_json()
 
 
 def test_sdk_cannot_submit_job(client):
@@ -1257,6 +1279,53 @@ def test_dispatch_timeout_survives_server_restart(tmp_path):
     asyncio.run(run())
 
 
+def test_reconcile_adopts_dispatching_process_after_server_restart(tmp_path):
+    """A process may start before its RUNNING ACK reaches the server. Reconcile
+    must adopt it instead of letting the dispatch timeout launch a duplicate."""
+    import asyncio
+
+    from gpuctl_common.enums import JobStatus, RunSource, RunStatus
+    from gpuctl_common.models import HardwareInfo, JobSubmit, ServerConfig
+    from gpuctl_common.ws import ReconcileMsg
+    from gpuctl_server import store
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.db import Database
+    from gpuctl_server.gateway import _on_reconcile
+    from gpuctl_server.pubsub import PubSub
+
+    async def run():
+        db = Database(tmp_path / "reconcile.db")
+        await db.connect()
+        try:
+            node = await store.upsert_node(db, "n1", "0.1", HardwareInfo(), labels=[])
+            job = await store.create_job(db, JobSubmit(name="j", command=["true"]))
+            await store.update_job_status(
+                db, job.id, JobStatus.DISPATCHING, node_id=node.id, attempt=1,
+                dispatch_sent_at=1,
+            )
+            run_row = await store.create_run(
+                db, job_id=job.id, attempt=1, node_id=node.id,
+                source=RunSource.JOB, name="j#1",
+            )
+            ctx = AppCtx(config=ServerConfig(data_dir=str(tmp_path)), db=db, bus=PubSub())
+            await _on_reconcile(
+                ctx, node.id,
+                ReconcileMsg(running=[{"job_id": job.id, "attempt": 1}], exited=[]),
+            )
+
+            adopted = await store.get_job(db, job.id)
+            assert adopted.status == JobStatus.RUNNING
+            persisted = await db.fetchone(
+                "SELECT dispatch_sent_at FROM jobs WHERE id=?", (job.id,)
+            )
+            assert persisted == {"dispatch_sent_at": None}
+            assert (await store.get_run(db, run_row.id)).status == RunStatus.RUNNING
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
 def test_cancel_dispatched_job_keeps_slot_until_agent_confirms(tmp_path):
     """A dispatch frame may already be in flight; cancellation must not free its GPU early."""
     import asyncio
@@ -1348,6 +1417,66 @@ def test_agent_cannot_write_another_nodes_run(tmp_path):
             await _handle(ctx, n1.id, msg)
             rows = await store.query_metrics(db, foreign.id, None, None)
             assert rows == []
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_node_metric_query_reads_rollups_after_raw_retention(tmp_path):
+    import asyncio
+
+    from gpuctl_common.models import HardwareInfo, ServerConfig
+    from gpuctl_common.timeutil import now_ms
+    from gpuctl_server import store
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.db import Database
+    from gpuctl_server.pubsub import PubSub
+    from gpuctl_server.rollup import RollupWorker
+
+    async def run():
+        db = Database(tmp_path / "rollup.db")
+        await db.connect()
+        try:
+            node = await store.upsert_node(db, "n1", "0.1", HardwareInfo(), labels=[])
+            old_ts = now_ms() - 2 * 24 * 3600 * 1000
+            await db.execute(
+                "INSERT INTO node_metrics_raw (node_id,ts,name,value) VALUES (?,?,?,?)",
+                (node.id, old_ts, "gpu0.temperature", 55.0),
+            )
+            ctx = AppCtx(config=ServerConfig(data_dir=str(tmp_path)), db=db, bus=PubSub())
+            await RollupWorker(ctx).tick()
+            assert await db.fetchone("SELECT COUNT(*) AS n FROM node_metrics_raw") == {"n": 0}
+            rows = await store.query_node_metrics(
+                db, node.id, ["gpu0.temperature"], now_ms() - 3 * 24 * 3600 * 1000
+            )
+            assert len(rows) == 1 and rows[0]["value"] == 55.0
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_sync_slots_removes_disappeared_unowned_gpu(tmp_path):
+    import asyncio
+
+    from gpuctl_common.models import GpuInfo, HardwareInfo
+    from gpuctl_server import store
+    from gpuctl_server.db import Database
+
+    async def run():
+        db = Database(tmp_path / "slots.db")
+        await db.connect()
+        try:
+            node = await store.upsert_node(
+                db, "n1", "0.1",
+                HardwareInfo(gpus=[GpuInfo(index=0), GpuInfo(index=1)]), labels=[],
+            )
+            assert [s.gpu_index for s in await store.list_slots(db, node.id)] == [0, 1]
+            await store.upsert_node(
+                db, "n1", "0.1", HardwareInfo(gpus=[GpuInfo(index=0)]), labels=[]
+            )
+            assert [s.gpu_index for s in await store.list_slots(db, node.id)] == [0]
         finally:
             await db.close()
 
