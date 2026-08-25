@@ -15,14 +15,32 @@ Web UI 用 Bearer token 鉴权。打开页面会进入登录页，粘贴 `~/.gpu
 里任意一个 token（read 或 write 域均可登录；write 才有 cancel / retry / evaluate 按钮）。
 :::
 
+## 图表交互（全站统一）
+
+所有训练曲线由同一套图表面板渲染，交互与 W&B / TensorBoard 对齐：
+
+- **精确读数**：鼠标悬停出现十字线与悬浮框，同时显示该点的 step、相对时间、
+  墙钟时间，以及每条曲线的平滑值与（括号内）原始值。
+- **平滑**：面板右上滑杆做 EMA 平滑（TensorBoard 语义，0 = 原始曲线）；
+  平滑开启时原始线以淡色衬底。
+- **缩放**：在曲线上拖拽框选放大，双击或 ⟲ 按钮复位。
+- **X 轴模式**：`step / relative / wall` 三种坐标切换（相对时间/墙钟时间便于对齐多台机器）。
+- **图例**：点击显隐某条 run，Ctrl/⌘-点击隔离单条，悬停高亮。
+- 每条 run 的颜色由 run id 哈希决定——同一个 run 在 Experiments、Compare、
+  Dashboard、Run 详情里颜色永远一致。
+- 运行中的 run 通过 SSE 实时推点（`/runs/{id}/metrics/stream`），曲线逐点生长，
+  另有 5 秒水位轮询兜底修复丢点。
+
 ## Dashboard：舰队一览
 
 ![Dashboard](/GPUPlane/screenshots/dashboard.jpg)
 
 - 顶部卡片：在线节点、GPU 占用、RUNNING / QUEUED 数、**未处理告警数**（critical 单独标红）。
-- **Alerts**：EventDetector 最近的 warning/critical 事件（图中是一条过拟合预警和一条 OOM）。
+- **Alerts**：EventDetector 最近的 warning/critical 事件（含 critical/warning 计数）。
+- **Active Runs**：正在跑的 run——进度条、step/max_steps、primary metric 最新值，
+  以及该指标的**实时 sparkline**；点击直达 run 详情。
+- **Queue**：排队中的前 5 个作业及其资源需求，方便判断何时有空位。
 - **Fleet**：每张卡的利用率 / 显存条与心跳时间；卡变灰说明 agent 掉线。
-- **Active Runs**：正在跑的 run 及进度，点击直达 run 详情。
 
 打开 Dashboard 十秒钟，回答的就是"现在能不能再交一个任务？有没有任务需要我处理？"
 
@@ -30,18 +48,24 @@ Web UI 用 Bearer token 鉴权。打开页面会进入登录页，粘贴 `~/.gpu
 
 ![Runs 列表](/GPUPlane/screenshots/runs.jpg)
 
-Runs 列表按实验归组展示所有观测单位（含 SDK 自注册和 import 的历史 run）。
-点击进入 run 详情，五个标签页：
+Runs 列表按实验归组展示所有观测单位（含 SDK 自注册和 import 的历史 run），
+带进度条与 primary metric 的 best/latest 两列。点击进入 run 详情，五个标签页：
 
 ### Overview
 
-状态、进度（step/max_steps）、每个指标的 **latest / trend / best**、config 与环境快照。
+- **RUNNING 时 live 优先**：顶部大进度条 + primary metric 实时曲线（SSE 逐点推送）、
+  最近 10 条事件、可展开的日志 tail。
+- **FAILED/LOST 时诊断优先**：顶部出现失败诊断卡（`GET /runs/{id}/failure`）——
+  likely cause、证据列表、**suggested fixes**。先按建议改配置，再点 retry；
+  retry 按钮的提示也会提醒你这一点（同配置重试必然同样失败）。
+- 其余：状态、step/epoch、每个指标的 **latest / trend / best**、config 与环境快照。
+- 页头动作：experiment / job / node 直达链接；write token 可见 cancel（需确认）与 retry。
 
 ### Metrics
 
 ![Metrics 曲线](/GPUPlane/screenshots/run-detail-metrics.jpg)
 
-每个指标一张实时曲线（uPlot，秒级刷新）。图中这条 `eval/loss` 在 step 1200 后重新抬头、
+每个指标一张 ChartPanel（交互见上）。图中这条 `eval/loss` 在 step 1200 后重新抬头、
 而 `train/loss` 仍在下降——典型的过拟合形态，EventDetector 也正是据此发出了
 `OVERFITTING_SUSPECTED` 预警。
 
@@ -65,22 +89,33 @@ Runs 列表按实验归组展示所有观测单位（含 SDK 自注册和 import
 
 该 run 的全部生命周期与异常事件（见下文 Events 页）。
 
-## Experiments：项目、实验与 Primary Metric
+## Experiments：实验工作区
 
 ![Experiments](/GPUPlane/screenshots/experiments.jpg)
 
-- Project ⊃ Experiment ⊃ Run 两级归组，均可就地创建。
-- 下方的 **Metric Definitions** 表管理指标方向（minimize/maximize）与 **Primary Metric**。
-  Primary 支持三级继承：experiment 覆盖 project，project 覆盖 global——
-  图中的 `eval/loss ★` 即在 project 域设定，该 project 下所有实验默认用它挑最优。
+列表页是实验的**管理视图**：每个实验一行，展示 run 状态计数（running/succeeded/failed）、
+primary metric 的 best 值、最近活跃时间；顶部项目筛选 chips + 搜索，URL 可分享。
+"create" 区就地创建项目与实验；指标方向与 primary metric 的三级继承
+（experiment 覆盖 project 覆盖 global）收进右上 **⚙ metric definitions** 抽屉里管理。
+
+点进某个实验即进入**分析工作区**：
+
+- primary metric 面板置顶通栏（★ 标记 + 方向说明），其余指标两列网格排布，
+  "+ add metric panel" 随时加面板；
+- 平滑、X 轴模式、选中的 run、面板列表全部编码在 URL
+  （`?metrics=&runs=&smooth=&x=`）——把链接贴给同事，他看到的就是你看到的；
+- 下方 runs 表按 primary metric 排序：勾选控制哪些 run 进图（颜色与曲线一一对应）、
+  best 徽章、进度条；勾选 ≥2 个出现 "compare selected →" 直达 Compare 页。
 
 ## Compare：多 run 叠加对比
 
 ![Compare](/GPUPlane/screenshots/compare.jpg)
 
-从 Runs 列表勾选多个 run 进入 Compare（URL 形如 `/#/compare?runs=a,b`，可直接分享）：
+从 Runs 列表或实验工作区勾选多个 run 进入 Compare（URL 形如 `/#/compare?runs=a,b`，
+可直接分享）：
 
-- 同一指标的多 run 叠加曲线（下拉切换指标，★ 标记 primary）；
+- 同一指标的多 run 叠加曲线（下拉切换指标，★ 标记 primary；运行中的 run 实时更新）；
+- 取数走批量端点 `POST /runs/metrics:query`，不再有 N+1 请求；
 - 下方表格按 primary metric 排序并标出 **best**——扫参（lr sweep）场景一页出结论。
 
 ## Jobs：调度队列

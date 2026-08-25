@@ -3,22 +3,167 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   api, fmtAgo, fmtBytes, fmtTs, shortId,
   type Checkpoint, type CheckpointRecommendation, type Evaluation,
-  type EventItem, type MetricsResp, type Run, type RunSummary,
+  type EventItem, type FailureExplanation, type Run, type RunSummary,
 } from "../api";
-import { MetricChart } from "../components/MetricChart";
+import { ChartPanel } from "../components/chart/ChartPanel";
+import { colorOf } from "../components/chart/palette";
+import { LogView } from "../components/LogView";
 import { PageHeader } from "../components/PageHeader";
 import { StatusBadge } from "../components/StatusBadge";
 import { Empty, StatCard, usePoll } from "../components/common";
-import { Button, CardSection, INPUT } from "../components/ui";
+import { Badge, Button, CardSection, INPUT } from "../components/ui";
+import { useAuthScope } from "../hooks/useAuthScope";
+import { useLiveMetrics } from "../hooks/useLiveMetrics";
 
 const TABS = ["Overview", "Metrics", "Events", "Checkpoints", "Evaluations"] as const;
 
-const CHART_COLORS = ["#4cc38a", "#5ea6ff", "#f2cc60", "#ff7a90", "#b58cff", "#5ed4d4", "#ffa561", "#8fd460"];
+/** Failure diagnosis card: likely cause + evidence + suggested fixes (read BEFORE retrying). */
+function FailureCard({ run }: { run: Run }) {
+  const explanation = usePoll(
+    () =>
+      api.get<FailureExplanation>(`/runs/${run.id}/failure`).catch(() => null),
+    30000,
+    [run.id],
+  );
+  if (!explanation) return null;
+  return (
+    <div className="rounded-lg border border-(--color-danger)/40 bg-(--color-danger)/10 px-4 py-3">
+      <div className="flex items-center gap-2">
+        <Badge variant="danger">failure diagnosis</Badge>
+        <span className="font-semibold text-(--color-danger)">{explanation.likely_cause}</span>
+        {explanation.exit_code != null && (
+          <span className="mono text-xs text-(--color-dim)">exit code {explanation.exit_code}</span>
+        )}
+      </div>
+      {explanation.evidence.length > 0 && (
+        <ul className="mt-2 list-inside list-disc text-xs text-(--color-dim)">
+          {explanation.evidence.map((e, i) => <li key={i}>{e}</li>)}
+        </ul>
+      )}
+      {explanation.suggested_fixes.length > 0 && (
+        <div className="mt-2">
+          <div className="text-xs font-semibold uppercase text-(--color-warning)">suggested fixes</div>
+          <ul className="mt-0.5 list-inside list-disc text-xs text-(--color-fg)">
+            {explanation.suggested_fixes.map((f, i) => <li key={i}>{f}</li>)}
+          </ul>
+          <p className="mt-1 text-xs text-(--color-tertiary)">
+            fix the config before retrying — an unchanged retry fails the same way
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Live primary-metric chart for RUNNING runs (SSE-fed) + progress. */
+function LiveOverview({ run, summary }: { run: Run; summary: RunSummary | null }) {
+  const defs = usePoll(
+    () =>
+      api.get<{ name: string; is_primary: boolean }[]>(
+        `/metric-definitions${run.experiment_id ? `?experiment_id=${run.experiment_id}` : ""}`,
+      ),
+    60000,
+    [run.experiment_id],
+  ) ?? [];
+  const primary = defs.find((d) => d.is_primary)?.name
+    ?? Object.keys(summary?.latest ?? {}).sort()[0]
+    ?? null;
+
+  const live = useLiveMetrics([run.id], primary ? [primary] : [], {
+    runningIds: run.status === "RUNNING" ? [run.id] : [],
+  });
+  const points = primary ? live.data[run.id]?.[primary] ?? [] : [];
+  const events = usePoll(
+    () => api.get<EventItem[]>(`/events?run_id=${run.id}&limit=10`),
+    5000,
+    [run.id],
+  ) ?? [];
+  const [showLogs, setShowLogs] = useState(false);
+
+  const pct = summary?.progress?.percent;
+  return (
+    <div className="flex flex-col gap-4">
+      {pct != null && (
+        <div>
+          <div className="mb-1 flex items-baseline gap-2">
+            <span className="text-lg font-semibold">{Math.round(pct)}%</span>
+            <span className="mono text-xs text-(--color-dim)">
+              step {summary?.progress?.step ?? "?"}
+              {summary?.progress?.max_steps ? ` / ${summary.progress.max_steps}` : ""}
+              {summary?.progress?.epoch != null ? ` · epoch ${summary.progress.epoch}` : ""}
+            </span>
+            <span className="ml-auto text-xs text-(--color-success)">
+              <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-current animate-pulse-dot" />
+              live
+            </span>
+          </div>
+          <div className="h-2 overflow-hidden rounded-full bg-(--color-border)">
+            <div
+              className="h-full rounded-full bg-(--color-accent) transition-[width] duration-500"
+              style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {primary && (
+        points.length > 0
+          ? (
+            <ChartPanel
+              title={
+                <span>
+                  {primary}
+                  {defs.find((d) => d.is_primary)?.name === primary && (
+                    <span className="ml-1.5 text-(--color-warning)" title="primary metric">★</span>
+                  )}
+                </span>
+              }
+              series={[{ id: run.id, label: run.name || shortId(run.id), color: colorOf(run.id), points }]}
+              defaultSmoothing={0.6}
+            />
+          )
+          : <Empty>waiting for the first {primary} point…</Empty>
+      )}
+
+      {events.length > 0 && (
+        <CardSection title="recent events">
+          {events.slice(0, 10).map((e) => (
+            <div key={e.id}
+              className="flex items-center gap-2 border-b border-(--color-border-subtle) py-1 text-sm last:border-0">
+              <StatusBadge status={e.severity} />
+              <span className="mono w-40 shrink-0 truncate text-xs text-(--color-tertiary)">{e.type}</span>
+              <span className="flex-1 truncate">{e.message}</span>
+              <span className="text-xs text-(--color-tertiary)">{fmtAgo(e.ts)}</span>
+            </div>
+          ))}
+        </CardSection>
+      )}
+
+      {run.job_id && (
+        <CardSection
+          title="logs"
+          extra={
+            <Button onClick={() => setShowLogs((v) => !v)}>
+              {showLogs ? "hide" : "show live tail"}
+            </Button>
+          }
+        >
+          {showLogs
+            ? <LogView jobId={run.job_id} running={run.status === "RUNNING"} />
+            : <div className="text-xs text-(--color-tertiary)">collapsed — expand to tail stdout/stderr</div>}
+        </CardSection>
+      )}
+    </div>
+  );
+}
 
 function Overview({ run, summary }: { run: Run; summary: RunSummary | null }) {
   const p = summary?.progress ?? {};
   return (
     <div className="flex flex-col gap-4">
+      {(run.status === "FAILED" || run.status === "LOST") && <FailureCard run={run} />}
+      {run.status === "RUNNING" && <LiveOverview run={run} summary={summary} />}
+
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <StatCard label="status" value={<StatusBadge status={summary?.status ?? run.status} />} />
         <StatCard label="step" value={p.step ?? "-"}
@@ -86,22 +231,26 @@ function Overview({ run, summary }: { run: Run; summary: RunSummary | null }) {
 
 function Metrics({ run }: { run: Run }) {
   const live = run.status === "RUNNING";
-  const data = usePoll(
-    () => api.get<MetricsResp>(`/runs/${run.id}/metrics`),
-    live ? 5000 : 60000, [run.id, live]);
-  const names = Object.keys(data?.series ?? {}).sort();
+  const names = useMemo(
+    () => Object.keys(run.summary?.latest ?? {}).sort(),
+    [run.summary],
+  );
+  const data = useLiveMetrics([run.id], names, { runningIds: live ? [run.id] : [] });
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-      {names.map((name, i) => (
-        <div key={name} className="rounded-lg border border-(--color-border) bg-(--color-panel) p-3">
-          <div className="mb-1 flex items-baseline gap-2">
-            <span className="mono text-sm font-semibold" style={{ color: CHART_COLORS[i % CHART_COLORS.length] }}>{name}</span>
-            <span className="mono text-xs text-(--color-dim)">
-              {data?.series[name]?.length ?? 0} pts{live && " · auto-refresh"}
-            </span>
-          </div>
-          <MetricChart points={data?.series[name] ?? []} color={CHART_COLORS[i % CHART_COLORS.length]} label={name} />
-        </div>
+      {names.map((name) => (
+        <ChartPanel
+          key={name}
+          title={name}
+          height={220}
+          series={[{
+            id: name,
+            label: name,
+            color: colorOf(name),
+            points: data.data[run.id]?.[name] ?? [],
+          }]}
+          defaultSmoothing={0.6}
+        />
       ))}
       {!names.length && <Empty>no metrics — log with the SDK or write TensorBoard events</Empty>}
     </div>
@@ -329,20 +478,54 @@ export function RunDetail() {
     ? (tabParam as (typeof TABS)[number]) : "Overview";
   const setTab = (t: (typeof TABS)[number]) =>
     setSearchParams(t === "Overview" ? {} : { tab: t }, { replace: true });
-  const run = usePoll(() => api.get<Run>(`/runs/${id}`), 5000, [id]);
-  const summary = usePoll(() => api.get<RunSummary>(`/runs/${id}/summary`), 5000, [id]);
+  const [epoch, setEpoch] = useState(0);
+  const run = usePoll(() => api.get<Run>(`/runs/${id}`), 5000, [id, epoch]);
+  const summary = usePoll(() => api.get<RunSummary>(`/runs/${id}/summary`), 5000, [id, epoch]);
   const merged = useMemo(() => summary ?? run?.summary ?? null, [summary, run]);
+  const { canWrite } = useAuthScope();
+
+  const act = async (action: "cancel" | "retry") => {
+    if (!run?.job_id) return;
+    if (action === "cancel" && !window.confirm(`cancel job ${shortId(run.job_id)}? this kills the training process.`)) {
+      return;
+    }
+    await api.post(`/jobs/${run.job_id}/${action}`).catch(() => {});
+    setEpoch((e) => e + 1);
+  };
 
   if (!run) return <div className="text-(--color-dim)">loading…</div>;
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
-        breadcrumbs={[{ label: "Runs", to: "/runs" }, { label: run.name || shortId(run.id) }]}
+        breadcrumbs={[
+          { label: "Runs", to: "/runs" },
+          ...(run.experiment_id
+            ? [{ label: "experiment", to: `/experiments/${run.experiment_id}` }]
+            : []),
+          { label: run.name || shortId(run.id) },
+        ]}
         title={run.name || run.id}
         subtitle={run.source}
         status={run.status}
         id={run.id}
         actions={<>
+          {canWrite && run.job_id && (run.status === "RUNNING" || run.status === "QUEUED") && (
+            <Button variant="danger" onClick={() => act("cancel")}>cancel</Button>
+          )}
+          {canWrite && run.job_id && ["FAILED", "CANCELLED", "LOST", "SUCCEEDED"].includes(run.status) && (
+            <Button
+              variant="warn"
+              title="retries the job as a new attempt — after OOM/NaN, fix the config first"
+              onClick={() => act("retry")}
+            >
+              retry
+            </Button>
+          )}
+          {run.experiment_id && (
+            <Link to={`/experiments/${run.experiment_id}`}>
+              <Button>experiment →</Button>
+            </Link>
+          )}
           {run.job_id && (
             <Link to={`/jobs/${run.job_id}`}>
               <Button>job →</Button>

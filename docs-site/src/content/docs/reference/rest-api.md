@@ -100,6 +100,8 @@ token scope 分四级：
 | GET | `/runs/{run_id}` | run 详情 |
 | GET | `/runs/{run_id}/summary` | run summary |
 | GET | `/runs/{run_id}/metrics?names=&window_s=&step_from=&step_to=&limit=` | 查询指标序列 |
+| POST | `/runs/metrics:query` | 批量查询多个 run 的指标 `{run_ids, names?, step_from?, step_to?, limit?}`，按 run id 键控返回（叠加图一次取数） |
+| GET | `/runs/{run_id}/metrics/stream?names=` | 指标点实时推送（SSE，`read`）；控制台配合 `step_from` 水位轮询修复丢点 |
 | POST | `/runs/{run_id}/metrics:batch` | 批量写入指标点，幂等按 `(run_id, seq)`（run ingest token） |
 
 ### Metric 定义与 primary metric

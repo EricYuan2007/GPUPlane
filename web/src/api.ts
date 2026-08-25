@@ -203,6 +203,13 @@ export interface CheckpointRecommendation {
   tied_checkpoint_ids: string[];
   source: "evaluation" | "training_fallback";
 }
+export interface FailureExplanation {
+  run_id: string | null; job_id: string | null; status: string | null;
+  exit_code: number | null; likely_cause: string;
+  evidence: string[];
+  suggested_fixes: string[];
+  next_actions: { tool: string; args: Record<string, unknown>; reason: string }[];
+}
 
 // ---------------------------------------------------------------- formatting
 
