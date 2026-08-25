@@ -53,9 +53,12 @@ export const UplotChart = forwardRef<UplotHandle, Props>(function UplotChart(
   // keep latest in refs so the constructor closure never goes stale
   const latest = useRef({ data, onCursor });
   latest.current = { data, onCursor };
+  /** true while the user has a drag-zoom active; live data keeps the view */
+  const zoomed = useRef(false);
 
   useImperativeHandle(ref, () => ({
     resetZoom: () => {
+      zoomed.current = false;
       const u = chart.current;
       if (u) u.setData(latest.current.data, true);
     },
@@ -92,10 +95,16 @@ export const UplotChart = forwardRef<UplotHandle, Props>(function UplotChart(
             if (cb) cb(u.cursor.idx ?? null, u.cursor.left ?? 0, u.cursor.top ?? 0);
           },
         ],
+        // setSelect fires on a completed drag-zoom (not on dblclick reset)
+        setSelect: [() => { zoomed.current = true; }],
       },
     };
     const u = new uPlot(opts, latest.current.data, root.current);
     chart.current = u;
+    // uPlot's built-in dblclick handler resets the scale; mirror that in the flag
+    // so live tails resume following after a dblclick reset
+    const onDblClick = () => { zoomed.current = false; };
+    u.over.addEventListener("dblclick", onDblClick);
     const ro = new ResizeObserver(() => {
       if (root.current && chart.current) {
         chart.current.setSize({ width: root.current.clientWidth, height });
@@ -104,6 +113,7 @@ export const UplotChart = forwardRef<UplotHandle, Props>(function UplotChart(
     ro.observe(root.current);
     return () => {
       ro.disconnect();
+      u.over.removeEventListener("dblclick", onDblClick);
       chart.current?.destroy();
       chart.current = null;
     };
@@ -111,7 +121,9 @@ export const UplotChart = forwardRef<UplotHandle, Props>(function UplotChart(
   }, [signature, xMode, height]);
 
   useEffect(() => {
-    chart.current?.setData(data, false);
+    // live tails auto-follow (resetScales=true) until the user zooms; while
+    // zoomed, data updates preserve the view (resetScales=false)
+    chart.current?.setData(data, !zoomed.current);
   }, [data]);
 
   useEffect(() => {

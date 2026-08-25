@@ -81,12 +81,13 @@ function LiveOverview({ run, summary }: { run: Run; summary: RunSummary | null }
   const [showLogs, setShowLogs] = useState(false);
 
   const pct = summary?.progress?.percent;
+  const running = run.status === "RUNNING";
   return (
     <div className="flex flex-col gap-4">
-      {pct != null && (
+      {running && (
         <div>
-          <div className="mb-1 flex items-baseline gap-2">
-            <span className="text-lg font-semibold">{Math.round(pct)}%</span>
+          <div className={`flex items-baseline gap-2 ${pct != null ? "mb-1" : ""}`}>
+            {pct != null && <span className="text-lg font-semibold">{Math.round(pct)}%</span>}
             <span className="mono text-xs text-(--color-dim)">
               step {summary?.progress?.step ?? "?"}
               {summary?.progress?.max_steps ? ` / ${summary.progress.max_steps}` : ""}
@@ -97,12 +98,14 @@ function LiveOverview({ run, summary }: { run: Run; summary: RunSummary | null }
               live
             </span>
           </div>
-          <div className="h-2 overflow-hidden rounded-full bg-(--color-border)">
-            <div
-              className="h-full rounded-full bg-(--color-accent) transition-[width] duration-500"
-              style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
-            />
-          </div>
+          {pct != null && (
+            <div className="h-2 overflow-hidden rounded-full bg-(--color-border)">
+              <div
+                className="h-full rounded-full bg-(--color-accent) transition-[width] duration-500"
+                style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
+              />
+            </div>
+          )}
         </div>
       )}
 

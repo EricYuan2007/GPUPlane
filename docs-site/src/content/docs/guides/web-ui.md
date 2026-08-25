@@ -125,6 +125,8 @@ primary metric 的 best 值、最近活跃时间；顶部项目筛选 chips + �
 调度视角的任务列表：状态徽章（RUNNING/QUEUED/FAILED/SUCCEEDED）、优先级、
 attempt 次数、命令、耗时。右上 **+ submit job** 可在浏览器里直接提交；
 FAILED 任务有 **retry** 按钮（同 id、attempt+1），RUNNING/QUEUED 任务可 **cancel**。
+写操作按钮（submit/retry/cancel）对 read scope 的 token 一律隐藏——界面随
+`GET /auth/whoami` 的 `can_write` 自适应。
 
 :::caution[cancel 是危险操作]
 取消会终止训练进程。与 MCP 侧约定一致：先确认，再执行；健康运行的任务不要动它。
