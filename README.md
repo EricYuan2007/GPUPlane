@@ -193,6 +193,19 @@ cd web && pnpm test:e2e          # 浏览器 smoke（2 个用例）
 uv run ruff check . && uv run mypy
 ```
 
+Docker runner 是可选能力；Process runner 仍是默认。使用 GPU 容器前，Agent 主机必须先按
+[NVIDIA 官方安装指南](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html)
+安装 Container Toolkit，并把 runtime 写入 Docker 配置：
+
+```bash
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker       # 先确认没有运行中的容器
+docker run --rm --gpus all <cuda-image> nvidia-smi
+```
+
+在 WSL2 上还应先确认宿主透传正常（`nvidia-smi` 可见 GPU）；Toolkit 只负责把已透传的
+GPU 暴露给容器，不能替代 Windows/WSL 驱动。
+
 ## 设计红线（贡献前必读）
 
 1. 训练代码独立性：`python train.py` 脱离平台必须始终可用。
