@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import math
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
 
 from gpuctl_common.enums import EventSeverity, EventType, RunSource, RunStatus
 from gpuctl_common.errors import NotFoundError, ValidationError
@@ -13,6 +17,7 @@ from gpuctl_common.models import (
     MetricBatch,
     MetricDefinition,
     MetricDefinitionUpdate,
+    MetricQueryRequest,
     PrimaryMetricRequest,
     PrimaryMetricSelection,
     Run,
@@ -139,6 +144,15 @@ async def get_run_summary(run_id: str, ctx: AppCtx = Depends(get_ctx)) -> RunSum
     return run.summary
 
 
+def _series_from_rows(run_id: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    series: dict[str, list[list]] = {}
+    for r in rows:
+        v = r["value"]
+        # JSON has no NaN/Inf literal; null keeps the response parseable (uPlot gap)
+        series.setdefault(r["name"], []).append([r["ts"], r["step"], v if math.isfinite(v) else None])
+    return {"run_id": run_id, "series": series}
+
+
 @router.get("/runs/{run_id}/metrics", dependencies=[Depends(require("read"))])
 async def query_metrics(
     run_id: str,
@@ -157,12 +171,65 @@ async def query_metrics(
     rows = await store.query_metrics(
         ctx.db, run_id, name_list, since_ms=since, step_from=step_from, step_to=step_to, limit=limit
     )
-    series: dict[str, list[list]] = {}
-    for r in rows:
-        v = r["value"]
-        # JSON has no NaN/Inf literal; null keeps the response parseable (uPlot gap)
-        series.setdefault(r["name"], []).append([r["ts"], r["step"], v if math.isfinite(v) else None])
-    return {"run_id": run_id, "series": series}
+    return _series_from_rows(run_id, rows)
+
+
+@router.post("/runs/metrics:query", dependencies=[Depends(require("read"))])
+async def query_metrics_batch(body: MetricQueryRequest, ctx: AppCtx = Depends(get_ctx)) -> dict:
+    """Batch metric fetch for overlay charts: one POST instead of N single-run GETs.
+
+    Returns {run_id: {"run_id", "series"}} keyed by run id, same per-run shape as
+    GET /runs/{run_id}/metrics.
+    """
+    out: dict[str, Any] = {}
+    for run_id in body.run_ids:
+        run = await store.get_run(ctx.db, run_id)
+        if run is None:
+            raise NotFoundError(f"run {run_id} not found")
+        rows = await store.query_metrics(
+            ctx.db, run_id, body.names, step_from=body.step_from, step_to=body.step_to,
+            limit=body.limit,
+        )
+        out[run_id] = _series_from_rows(run_id, rows)
+    return out
+
+
+@router.get("/runs/{run_id}/metrics/stream", dependencies=[Depends(require("read"))])
+async def stream_metrics(
+    request: Request,
+    run_id: str,
+    names: str | None = Query(None),
+    ctx: AppCtx = Depends(get_ctx),
+) -> StreamingResponse:
+    """Live metric points (SSE). Subscribes to the `metrics:{run_id}` pubsub topic
+    fed by insert_metrics_once; the console pairs this with a step-watermark poll
+    (step_from) so points dropped under pubsub pressure are repaired."""
+    run = await store.get_run(ctx.db, run_id)
+    if run is None:
+        raise NotFoundError(f"run {run_id} not found")
+    wanted = {n.strip() for n in names.split(",")} if names else None
+
+    async def gen():  # type: ignore[no-untyped-def]
+        q = ctx.bus.subscribe(f"metrics:{run_id}")
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    item = await asyncio.wait_for(q.get(), timeout=15.0)
+                    if wanted and item.get("name") not in wanted:
+                        continue
+                    yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+                except TimeoutError:
+                    yield ": heartbeat\n\n"
+        finally:
+            ctx.bus.unsubscribe(f"metrics:{run_id}", q)
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/runs/{run_id}/metrics:batch", dependencies=[Depends(require_run_ingest)])
@@ -179,7 +246,7 @@ async def ingest_metrics(run_id: str, batch: MetricBatch, ctx: AppCtx = Depends(
         return {"accepted": 0, "dedup": True}
     # cursor + insert in one tx: a failed insert must NOT burn the seq, or the
     # SDK's retry of the same seq would be deduped and the batch lost forever
-    accepted = await store.insert_metrics_once(ctx.db, run_id, batch.seq, batch.points)
+    accepted = await store.insert_metrics_once(ctx.db, run_id, batch.seq, batch.points, bus=ctx.bus)
     if accepted:
         await summary.update_summary_on_metrics(ctx.db, run_id, batch.points)
         await detector.detect_on_metrics(ctx.db, ctx.bus, run_id, batch.points, run.job_id)

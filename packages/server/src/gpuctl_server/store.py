@@ -42,6 +42,7 @@ from gpuctl_common.models import (
 )
 from gpuctl_common.timeutil import now_ms
 from gpuctl_server.db import Database, dumps, loads
+from gpuctl_server.pubsub import PubSub
 
 # ------------------------------------------------------------------ nodes
 
@@ -1048,16 +1049,36 @@ async def _consume_cursor_once(conn: Any, stream: str, seq: int) -> bool:
     return seq > (int(row[0]) if row else -1)
 
 
-async def insert_metrics_once(db: Database, run_id: str, seq: int, points: list[MetricPoint]) -> bool:
+async def insert_metrics_once(
+    db: Database, run_id: str, seq: int, points: list[MetricPoint], bus: PubSub | None = None
+) -> bool:
     """Insert + consume the cursor in ONE transaction: a failed insert never
     burns the seq, so an SDK retry replays the same seq instead of silently
-    losing the batch (cursor-then-insert would drop failed batches forever)."""
+    losing the batch (cursor-then-insert would drop failed batches forever).
+
+    When `bus` is given, every accepted point is published to the
+    `metrics:{run_id}` topic AFTER commit, so the live metrics SSE stream
+    (and any future subscriber) sees exactly what was durably stored."""
     async with db.tx() as conn:
         if not await _consume_cursor_once(conn, f"sdk_metrics:{run_id}", seq):
             return False
         await _insert_metrics_rows(conn, run_id, points)
         await conn.execute(_INGEST_SQL, (f"sdk_metrics:{run_id}", seq))
     await _ensure_metric_defs(db, points)
+    if bus is not None:
+        topic = f"metrics:{run_id}"
+        for p in points:
+            bus.publish(
+                topic,
+                {
+                    "run_id": run_id,
+                    "name": p.name,
+                    "ts": p.ts,
+                    "step": p.step,
+                    # JSON has no NaN/Inf literal; null keeps the stream parseable (chart gap)
+                    "value": p.value if math.isfinite(p.value) else None,
+                },
+            )
     return True
 
 

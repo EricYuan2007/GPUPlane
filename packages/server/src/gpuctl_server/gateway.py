@@ -165,7 +165,7 @@ async def _handle(ctx: AppCtx, node_id: str, m) -> None:  # noqa: C901
         if not await _run_owned_by_node(db, mb.run_id, node_id):
             log.warning("node %s attempted metrics write to foreign run %s", node_id, mb.run_id)
             return
-        if await store.insert_metrics_once(db, mb.run_id, mb.seq, mb.points):
+        if await store.insert_metrics_once(db, mb.run_id, mb.seq, mb.points, bus=ctx.bus):
             await summary.update_summary_on_metrics(db, mb.run_id, mb.points)
             run = await store.get_run(db, mb.run_id)
             await detector.detect_on_metrics(db, ctx.bus, mb.run_id, mb.points, run.job_id if run else None)
