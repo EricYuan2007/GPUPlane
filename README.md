@@ -1,9 +1,13 @@
 # GPUPlane
 
+[![文档](https://img.shields.io/badge/文档-ericyuan2007.github.io%2FGPUPlane-4cc38a)](https://ericyuan2007.github.io/GPUPlane/)
+
 **Agent-native training control plane for personal & small-scale GPU environments.**
 个人 GPU 训练的控制面：任务排队与调度、实时指标/日志、checkpoint 登记、事件诊断 —— 为 Agent（MCP）与浏览器而生，不再依赖 SSH + tmux + 肉眼盯 loss。
 
-> 设计文档见 [`docs/`](docs/README.md)（产品调研 / 产品设计 / 系统设计 / MVP 路线图）。
+> 产品文档站：<https://ericyuan2007.github.io/GPUPlane/>（快速开始 / 指南 / MCP 工具参考）；
+> 设计文档见 [`docs/`](docs/README.md)（产品调研 / 产品设计 / 系统设计 / MVP 路线图），
+> 在文档站的[设计文档归档](https://ericyuan2007.github.io/GPUPlane/archive/)中也可阅读。
 
 ## 特性（v0.1）
 

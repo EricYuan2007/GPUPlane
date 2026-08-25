@@ -118,6 +118,20 @@ The gpuctl-mcp adapter runs as its own process:
 `GPUCTL_SERVER_URL=… GPUCTL_MCP_TOKEN=<write-token> gpuctl-mcp serve --port 18602`.
 Read-only tokens (read scope) disable control tools with a clear message.
 
+## Documentation site
+
+- Public docs site: <https://ericyuan2007.github.io/GPUPlane/> (Astro Starlight,
+  lives in `docs-site/`, deployed to GitHub Pages by `.github/workflows/docs.yml`).
+- Site-authored content (landing, quickstart, guides, MCP reference) lives in
+  `docs-site/src/content/docs/`. The design-doc archive is **generated at build
+  time** by `docs-site/scripts/sync-archive.mjs` from `docs/` — `docs/` stays the
+  single source of truth for the archive; never edit `docs-site/src/content/docs/archive/`
+  (it's gitignored and regenerated).
+- When user-facing behavior changes (CLI, MCP tools, REST API, deployment steps,
+  skill usage, core concepts), update the matching page under
+  `docs-site/src/content/docs/` in the same commit.
+- Local check: `cd docs-site && pnpm install && pnpm build && pnpm preview`.
+
 ## When unsure
 
 - The design docs (`docs/03-system-design.md` §10–§11) are the source of truth

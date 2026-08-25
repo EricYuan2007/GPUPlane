@@ -3,7 +3,7 @@
   "version": "0.3.0",
   "description": "Agent-native GPU training control plane — bundles the gpuctl MCP server (submit/monitor/compare/recommend) with run-experiment, monitor-experiment, and analyze-results skills.",
   "author": { "name": "GPUPlane" },
-  "homepage": "https://github.com/GPUPlane/GPUPlane",
+  "homepage": "https://github.com/EricYuan2007/GPUPlane",
   "license": "Apache-2.0",
   "mcpServers": {
     "gpuctl": {

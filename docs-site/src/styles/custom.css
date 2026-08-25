@@ -1,0 +1,34 @@
+/* GPUPlane 品牌主题：沿用 Web UI 的设计令牌（web/src/index.css） */
+
+/* Dark（默认主题，与产品一致） */
+:root[data-theme='dark'],
+:root {
+	--sl-color-accent-low: #1d4d36;
+	--sl-color-accent: #4cc38a;
+	--sl-color-accent-high: #a9e5c7;
+	--sl-color-white: #e8f0ea;
+	--sl-color-gray-1: #d6dee9;
+	--sl-color-gray-2: #9aa7b8;
+	--sl-color-gray-3: #7d8a9e;
+	--sl-color-gray-4: #5c677a;
+	--sl-color-gray-5: #3a4454;
+	--sl-color-gray-6: #232b3a;
+	--sl-color-gray-7: #161c27;
+	--sl-color-black: #0a0e14;
+	--sl-color-bg: var(--sl-color-black);
+	--sl-color-bg-nav: var(--sl-color-black);
+	--sl-color-bg-sidebar: #0d1219;
+	--sl-color-text: var(--sl-color-gray-1);
+}
+
+/* Light（备用，保持可读） */
+:root[data-theme='light'] {
+	--sl-color-accent-low: #b9e8d0;
+	--sl-color-accent: #2e8b5f;
+	--sl-color-accent-high: #14532d;
+}
+
+/* 首页 hero 标题中的品牌绿 */
+.hero-title-accent {
+	color: var(--sl-color-accent);
+}

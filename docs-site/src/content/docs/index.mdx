@@ -1,0 +1,56 @@
+---
+title: GPUPlane
+description: 个人及小规模 GPU 环境的 Agent-native Training Control Plane
+template: splash
+hero:
+  tagline: 个人 GPU 训练的控制面：任务排队与调度、实时指标/日志、checkpoint 登记、事件诊断 —— 为 Agent（MCP）与浏览器而生，不再依赖 SSH + tmux + 肉眼盯 loss。
+  actions:
+    - text: 快速开始
+      link: /quickstart/
+      icon: right-arrow
+      variant: primary
+    - text: GitHub
+      link: https://github.com/EricYuan2007/GPUPlane
+      icon: github
+      variant: minimal
+      attrs:
+        target: _blank
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<CardGrid stagger>
+	<Card title="训练代码零侵入" icon="approve-check">
+		`python train.py` 永远是独立可跑的。GPUPlane 只做进程托管与观测，SDK 完全可选且永不向训练进程抛异常。
+	</Card>
+	<Card title="裸进程 + SQLite" icon="setting">
+		无 Kafka/Redis/Postgres，WAL 模式单文件存储，一条命令在线备份。低 infra 就是产品价值本身。
+	</Card>
+	<Card title="三级指标接入" icon="rocket">
+		TensorBoard 目录实时 tail（零改动）、SDK 直报、NVML 系统指标，三级互补，训练脚本按需接入。
+	</Card>
+	<Card title="评估 → 推荐闭环" icon="star">
+		EVALUATE 任务回挂 checkpoint，`get_best_checkpoint` 按 primary metric 给出推荐，告别肉眼挑模型。
+	</Card>
+	<Card title="Agent-native（MCP）" icon="puzzle">
+		21 个 MCP 工具 + 3 个 Claude Skill，Agent 用自然语言完成「提交 → 监控 → 对比 → 推荐」全循环。
+	</Card>
+	<Card title="事件诊断与推送" icon="warning">
+		OOM / LOSS_NAN / 过拟合自动判定，附 `next_actions` 引导；webhook 可推送到手机。
+	</Card>
+</CardGrid>
+
+## 核心理念
+
+> Train normally. Observe structurally. Control remotely. Reason with agents.
+
+GPUPlane 不是 W&B/MLflow 那样的实验追踪平台，也不是 Docker/K8s 编排器。
+它是一个**控制面**：调度训练任务、用训练语义（run / checkpoint / evaluation）观测它们，
+并把这一切暴露给 Agent —— 让 AI 助手替你盯训练、诊断异常、挑选最优 checkpoint。
+
+## 从哪开始
+
+- [快速开始](/GPUPlane/quickstart/)：30 分钟在你的 GPU 机器上跑起来
+- [实验循环与 Agent 接入](/GPUPlane/guides/experiment-loop/)：把 Claude Code 接上你的训练机
+- [MCP 工具参考](/GPUPlane/mcp/)：21 个工具的完整说明
+- [设计文档](/GPUPlane/archive/)：产品调研、系统设计、历次验收实录
