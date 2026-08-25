@@ -169,32 +169,46 @@ def build_mcp(
     async def compare_runs(
         ids: Annotated[list[str], "run ids to compare"],
         metric: Annotated[str | None, "metric to rank by (default: the primary metric)"] = None,
+        suite: Annotated[str | None, "evaluation suite filter"] = None,
+        dataset: Annotated[str | None, "evaluation dataset filter"] = None,
+        dataset_version: Annotated[str | None, "evaluation dataset version filter"] = None,
     ) -> dict:
         """Side-by-side comparison of runs; picks the best run by the primary
         metric's best value (direction-aware). Use after a batch of runs to pick a
         winner to keep."""
-        return await client.compare_runs(ids, metric=metric)
+        return await client.compare_runs(
+            ids, metric=metric, suite=suite, dataset=dataset, dataset_version=dataset_version
+        )
 
     @mcp.tool
     async def compare_checkpoints(
         ids: Annotated[list[str], "checkpoint ids to compare"],
         metric: Annotated[str | None, "metric to rank by (default: primary)"] = None,
+        suite: Annotated[str | None, "evaluation suite filter"] = None,
+        dataset: Annotated[str | None, "evaluation dataset filter"] = None,
+        dataset_version: Annotated[str | None, "evaluation dataset version filter"] = None,
     ) -> dict:
         """Compare checkpoints by their evaluations' primary metric; picks the best
         checkpoint (direction-aware). Use to choose which checkpoint to deploy."""
-        return await client.compare_checkpoints(ids, metric=metric)
+        return await client.compare_checkpoints(
+            ids, metric=metric, suite=suite, dataset=dataset, dataset_version=dataset_version
+        )
 
     @mcp.tool
     async def get_best_checkpoint(
         run_id: Annotated[str | None, "best within one run"] = None,
         experiment_id: Annotated[str | None, "best across an experiment's runs"] = None,
         metric: Annotated[str | None, "metric to rank by (default: primary)"] = None,
+        suite: Annotated[str | None, "evaluation suite filter"] = None,
+        dataset: Annotated[str | None, "evaluation dataset filter"] = None,
+        dataset_version: Annotated[str | None, "evaluation dataset version filter"] = None,
     ) -> dict:
         """The single best checkpoint by the primary metric (prefers evaluation
         results, falls back to training-run best values). The recommended pick to
         deploy or evaluate further. Pass run_id OR experiment_id."""
         return await client.get_best_checkpoint(run_id=run_id, experiment_id=experiment_id,
-                                               metric=metric)
+                                               metric=metric, suite=suite, dataset=dataset,
+                                               dataset_version=dataset_version)
 
     @mcp.tool
     async def explain_failure(run_id: Annotated[str, "run id"]) -> dict:

@@ -61,7 +61,9 @@ function Overview({ run, summary }: { run: Run; summary: RunSummary | null }) {
             {(summary?.health?.warnings ?? []).length === 0
               ? <div className="text-sm text-(--color-success)">no warnings</div>
               : summary?.health?.warnings?.map((w, i) => (
-                <div key={i} className="py-0.5 text-sm text-(--color-warning)">⚠ {w}</div>
+                <div key={i} className="py-0.5 text-sm text-(--color-warning)">
+                  ⚠ {w.message} <span className="text-xs text-(--color-dim)">({w.type})</span>
+                </div>
               ))}
           </CardSection>
           <CardSection title="config">
@@ -143,18 +145,27 @@ function RecommendBanner({ run }: { run: Run }) {
   if (!rec && !expRec) return null;
   const fmt = (r: CheckpointRecommendation) =>
     `${r.metric}=${r.value.toPrecision(5)}${r.step != null ? ` @ step ${r.step}` : ""} (${r.direction})`;
+  const evidence = (r: CheckpointRecommendation) => r.source === "evaluation"
+    ? "held-out evaluation"
+    : "training metric fallback — evaluate before selecting";
   return (
     <div className="mb-3 flex flex-col gap-1 rounded-lg border border-(--color-accent)/40 bg-(--color-accent)/10 px-3 py-2 text-sm">
       {rec && (
         <div>
           <span className="font-semibold text-(--color-accent)">recommended for this run:</span>{" "}
           <span className="mono">{shortId(rec.checkpoint_id)}</span> {fmt(rec)}
+          <span className={rec.source === "evaluation" ? "ml-2 text-(--color-dim)" : "ml-2 text-(--color-warning)"}>
+            [{evidence(rec)}]
+          </span>
         </div>
       )}
       {expRec && expRec.checkpoint_id !== rec?.checkpoint_id && (
         <div className="text-(--color-dim)">
           <span className="font-semibold">experiment best:</span>{" "}
           <span className="mono">{shortId(expRec.checkpoint_id)}</span> {fmt(expRec)}
+          <span className={expRec.source === "evaluation" ? "ml-2" : "ml-2 text-(--color-warning)"}>
+            [{evidence(expRec)}]
+          </span>
           <Link to={`/runs/${expRec.run_id}`} className="ml-2 text-(--color-accent) hover:underline">(from another run)</Link>
         </div>
       )}

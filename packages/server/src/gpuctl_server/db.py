@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   exit_code INTEGER,
   failure_reason TEXT DEFAULT '',
   cancel_requested INTEGER NOT NULL DEFAULT 0
+  ,dispatch_sent_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, priority DESC, created_at);
 
@@ -107,6 +108,14 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS idx_runs_exp ON runs(experiment_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_id);
+
+CREATE TABLE IF NOT EXISTS run_ingest_tokens (
+  token_hash TEXT NOT NULL,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (token_hash, run_id)
+);
+CREATE INDEX IF NOT EXISTS idx_run_ingest_tokens_run ON run_ingest_tokens(run_id);
 
 CREATE TABLE IF NOT EXISTS metric_definitions (
   name TEXT PRIMARY KEY,
@@ -219,7 +228,9 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = await aiosqlite.connect(self.path)
         self.conn.row_factory = aiosqlite.Row
-        await self.conn.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+        await self.conn.executescript(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;"
+        )
         await self.conn.executescript(SCHEMA)
         await self._migrate()
         await self.conn.commit()
@@ -230,6 +241,24 @@ class Database:
         cols = {r[1] for r in await (await self._c().execute("PRAGMA table_info(jobs)")).fetchall()}
         if "image" not in cols:
             await self._c().execute("ALTER TABLE jobs ADD COLUMN image TEXT NOT NULL DEFAULT ''")
+        if "dispatch_sent_at" not in cols:
+            await self._c().execute("ALTER TABLE jobs ADD COLUMN dispatch_sent_at INTEGER")
+        # Older concurrent writers could leave multiple primaries. Keep the
+        # newest one, then make the invariant database-enforced.
+        primaries = list(await (
+            await self._c().execute(
+                "SELECT name FROM metric_definitions WHERE is_primary=1 "
+                "ORDER BY created_at DESC, name DESC"
+            )
+        ).fetchall())
+        for row in primaries[1:]:
+            await self._c().execute(
+                "UPDATE metric_definitions SET is_primary=0 WHERE name=?", (row[0],)
+            )
+        await self._c().execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_metric_definitions_one_primary "
+            "ON metric_definitions(is_primary) WHERE is_primary=1"
+        )
 
     async def close(self) -> None:
         if self.conn:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import secrets
 from pathlib import Path
@@ -30,6 +31,10 @@ def load_config(path: str | None = None) -> ServerConfig:
         cfg.tokens = [TokenEntry(name="admin", token=secrets.token_urlsafe(24), scope="write")]
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(yaml.safe_dump(cfg.model_dump(mode="json"), allow_unicode=True, sort_keys=False))
+    # Config contains bearer credentials. Tighten existing files too, not just
+    # newly generated ones (best effort on platforms without POSIX modes).
+    with contextlib.suppress(OSError):
+        cfg_path.chmod(0o600)
     return cfg
 
 

@@ -16,6 +16,7 @@ import math
 from typing import Any
 
 from gpuctl_common.enums import EventType, MetricDirection
+from gpuctl_common.errors import ValidationError
 from gpuctl_common.models import (
     CheckpointComparison,
     CheckpointComparisonEntry,
@@ -191,8 +192,44 @@ def _is_stalled(run: Run, metric: str) -> bool:
     return trend == "stable"
 
 
+def _protocol(ev: Evaluation) -> tuple[str, str, str]:
+    return ev.suite, ev.dataset, ev.dataset_version
+
+
+def _protocol_dict(protocol: tuple[str, str, str] | None) -> dict[str, str] | None:
+    if protocol is None:
+        return None
+    return {"suite": protocol[0], "dataset": protocol[1], "dataset_version": protocol[2]}
+
+
+def _resolve_protocol(
+    evaluations: list[Evaluation], metric: str,
+    suite: str | None, dataset: str | None, dataset_version: str | None,
+) -> tuple[str, str, str] | None:
+    eligible = [
+        ev for ev in evaluations
+        if ev.status == "SUCCEEDED" and metric in ev.metrics
+        and (suite is None or ev.suite == suite)
+        and (dataset is None or ev.dataset == dataset)
+        and (dataset_version is None or ev.dataset_version == dataset_version)
+    ]
+    protocols = sorted({_protocol(ev) for ev in eligible})
+    if len(protocols) > 1:
+        rendered = [
+            {"suite": p[0], "dataset": p[1], "dataset_version": p[2]} for p in protocols
+        ]
+        raise ValidationError(
+            f"evaluations use incompatible protocols: {rendered}; "
+            "filter by suite, dataset, and dataset_version"
+        )
+    if not protocols and any(v is not None for v in (suite, dataset, dataset_version)):
+        raise ValidationError("no succeeded evaluations match the requested evaluation protocol")
+    return protocols[0] if protocols else None
+
+
 async def _best_eval(db: Database, run_id: str, metric: str,
-                    direction: MetricDirection) -> dict[str, Any] | None:
+                    direction: MetricDirection,
+                    protocol: tuple[str, str, str] | None = None) -> dict[str, Any] | None:
     """Best SUCCEEDED checkpoint evaluation of a run for `metric`. Returns
     {value, step, checkpoint_id} or None. Used by compare_runs (value) and
     diagnose_run (step) so run-level semantics reflect heldout eval results,
@@ -200,6 +237,8 @@ async def _best_eval(db: Database, run_id: str, metric: str,
     best: dict[str, Any] | None = None
     for ev in await store.list_evaluations(db, run_id=run_id):
         if ev.status != "SUCCEEDED" or metric not in ev.metrics:
+            continue
+        if protocol is not None and _protocol(ev) != protocol:
             continue
         v = ev.metrics[metric]
         if _finite(v) and (best is None or _better(direction, v, best["value"])):
@@ -211,15 +250,20 @@ async def _best_eval(db: Database, run_id: str, metric: str,
 
 
 async def _best_eval_value(db: Database, run_id: str, metric: str,
-                           direction: MetricDirection) -> float | None:
+                           direction: MetricDirection,
+                           protocol: tuple[str, str, str] | None = None) -> float | None:
     """Best primary-metric value from SUCCEEDED checkpoint evaluations of a run
     (None if none). Thin wrapper over _best_eval for callers that need only the
     value (compare_runs ranks runs by it)."""
-    ev = await _best_eval(db, run_id, metric, direction)
+    ev = await _best_eval(db, run_id, metric, direction, protocol)
     return ev["value"] if ev else None
 
 
-async def compare_runs(db: Database, ids: list[str], metric: str | None = None) -> RunComparison:
+async def compare_runs(
+    db: Database, ids: list[str], metric: str | None = None, *,
+    suite: str | None = None, dataset: str | None = None,
+    dataset_version: str | None = None,
+) -> RunComparison:
     """Side-by-side semantic comparison of runs. Picks a best run by the primary
     metric — preferring SUCCEEDED checkpoint evaluations (heldout) and falling
     back to the training-run summary best, mirroring get_best_checkpoint so the
@@ -228,6 +272,12 @@ async def compare_runs(db: Database, ids: list[str], metric: str | None = None) 
     direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
 
     runs = [r for r in [await store.get_run(db, rid) for rid in ids] if r is not None]
+    evaluations = [
+        ev for run in runs for ev in await store.list_evaluations(db, run_id=run.id)
+    ]
+    protocol = _resolve_protocol(
+        evaluations, primary_name, suite, dataset, dataset_version
+    ) if primary_name else None
     entries: list[RunComparisonEntry] = []
     best_run: str | None = None
     best_val: float | None = None
@@ -239,7 +289,7 @@ async def compare_runs(db: Database, ids: list[str], metric: str | None = None) 
             latest = s.latest.get(primary_name)
             trend = s.trend.get(primary_name)
         # best value: eval results first, training summary best as fallback
-        val = await _best_eval_value(db, r.id, primary_name, direction) \
+        val = await _best_eval_value(db, r.id, primary_name, direction, protocol) \
             if primary_name else None
         if val is None and s and primary_name:
             b = s.best.get(primary_name)
@@ -265,17 +315,26 @@ async def compare_runs(db: Database, ids: list[str], metric: str | None = None) 
             reason="drill into the best-performing run"))
 
     return RunComparison(metric=primary_name, direction=direction.value,
-                         runs=entries, best_run_id=best_run, next_actions=next_actions)
+                         runs=entries, best_run_id=best_run, next_actions=next_actions,
+                         evaluation_protocol=_protocol_dict(protocol))
 
 
 async def compare_checkpoints(db: Database, ids: list[str],
-                              metric: str | None = None) -> CheckpointComparison:
+                              metric: str | None = None, *,
+                              suite: str | None = None, dataset: str | None = None,
+                              dataset_version: str | None = None) -> CheckpointComparison:
     """Compare checkpoints by their evaluations' primary metric. Picks a best
     checkpoint (direction-aware). Checkpoints without evaluations have value None."""
     primary_def, primary_name = await _primary(db, metric)
     direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
 
     ckpts = [c for c in [await store.get_checkpoint(db, cid) for cid in ids] if c is not None]
+    all_evals = [
+        ev for ckpt in ckpts for ev in await store.list_evaluations(db, checkpoint_id=ckpt.id)
+    ]
+    protocol = _resolve_protocol(
+        all_evals, primary_name, suite, dataset, dataset_version
+    ) if primary_name else None
     entries: list[CheckpointComparisonEntry] = []
     best_ckpt: str | None = None
     best_val: float | None = None
@@ -284,6 +343,8 @@ async def compare_checkpoints(db: Database, ids: list[str],
         eval_rows: list[dict[str, Any]] = []
         val: float | None = None
         for e in evals:
+            if protocol is not None and _protocol(e) != protocol:
+                continue
             ev_val = e.metrics.get(primary_name) if primary_name else None
             if primary_name and _finite(ev_val) and e.status == "SUCCEEDED" \
                     and (val is None or _better(direction, ev_val, val)):
@@ -313,7 +374,8 @@ async def compare_checkpoints(db: Database, ids: list[str],
 
     return CheckpointComparison(metric=primary_name, direction=direction.value,
                                 checkpoints=entries, best_checkpoint_id=best_ckpt,
-                                next_actions=next_actions)
+                                next_actions=next_actions,
+                                evaluation_protocol=_protocol_dict(protocol))
 
 
 async def _run_has_overfit(db: Database, run_id: str) -> bool:
@@ -334,7 +396,9 @@ async def _run_healthier(db: Database, run_a: str | None, run_b: str | None) -> 
 
 
 async def get_best_checkpoint(
-    db: Database, run_ids: list[str], metric: str | None = None,
+    db: Database, run_ids: list[str], metric: str | None = None, *,
+    suite: str | None = None, dataset: str | None = None,
+    dataset_version: str | None = None,
 ) -> CheckpointRecommendation | None:
     """Best checkpoint by the primary metric. Prefers SUCCEEDED evaluations; falls
     back to training-run best metrics (the checkpoint registered at that best step).
@@ -344,6 +408,12 @@ async def get_best_checkpoint(
     if primary_def is None or primary_name is None:
         return None
     direction = primary_def.direction
+    all_evals = [
+        ev for rid in run_ids for ev in await store.list_evaluations(db, run_id=rid)
+    ]
+    protocol = _resolve_protocol(
+        all_evals, primary_name, suite, dataset, dataset_version
+    )
 
     # 1. evaluation results — pick the best by the primary metric; on an exact
     # tie, prefer the checkpoint from a healthier run (no OVERFITTING_SUSPECTED
@@ -355,6 +425,8 @@ async def get_best_checkpoint(
     for rid in run_ids:
         for ev in await store.list_evaluations(db, run_id=rid):
             if ev.status != "SUCCEEDED" or primary_name not in ev.metrics:
+                continue
+            if protocol is not None and _protocol(ev) != protocol:
                 continue
             v = ev.metrics[primary_name]
             if best_ev is None:
@@ -378,7 +450,8 @@ async def get_best_checkpoint(
                                         step=ckpt.step if ckpt else None,
                                         value=best_ev.metrics[primary_name],
                                         tied_checkpoint_ids=tied,
-                                        source="evaluation")
+                                        source="evaluation",
+                                        evaluation_protocol=_protocol_dict(protocol))
 
     # 2. fallback: training-run best metric value (must have a checkpoint at that step)
     best_fb: tuple[float, str, str, int | None] | None = None

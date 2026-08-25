@@ -84,6 +84,22 @@ def test_get_run_summary_forwards_bearer_and_path():
     assert seen["auth"] == "Bearer t-write"
 
 
+def test_query_metrics_translates_duration_to_window_seconds():
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={"series": {}})
+
+    out = _call(
+        build_mcp(_client(handler)), "query_metrics",
+        run_id="run_1", names=["train/loss"], window="6h", limit=10,
+    )
+    assert out == {"series": {}}
+    assert "window_s=21600" in seen["url"]
+    assert "window=6h" not in seen["url"]
+
+
 def test_list_jobs_status_filter():
     seen: dict = {}
 

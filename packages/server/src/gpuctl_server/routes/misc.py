@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 
 from gpuctl_server import __version__, store
-from gpuctl_server.auth import _extract_token, get_ctx, require, scope_of
+from gpuctl_server.auth import get_ctx, request_token, require, scope_of
 from gpuctl_server.ctx import AppCtx
 
 router = APIRouter(tags=["misc"])
@@ -21,7 +21,7 @@ async def whoami(request: Request, ctx: AppCtx = Depends(get_ctx)) -> dict:
     """Which token am I using, and what scope does it carry? The MCP adapter
     calls this at startup to decide whether write tools are available (design §13:
     single-user multi-token; write scope gates submit/cancel/retry/evaluate)."""
-    token = _extract_token(request)
+    token = request_token(request)
     scope = scope_of(ctx, token)
     name = next((t.name for t in ctx.config.tokens if t.token == token), None)
     return {"name": name, "scope": scope, "can_write": scope == "write"}

@@ -21,7 +21,7 @@ from gpuctl_common.models import (
 )
 from gpuctl_common.timeutil import now_ms
 from gpuctl_server import detector, semantics, store, summary
-from gpuctl_server.auth import get_ctx, require
+from gpuctl_server.auth import get_ctx, require, require_run_ingest
 from gpuctl_server.ctx import AppCtx
 
 router = APIRouter(tags=["checkpoints"], dependencies=[Depends(require("read"))])
@@ -36,13 +36,15 @@ def absolutize(path: str, working_dir: str | None) -> str:
 
 
 @router.post("/runs/{run_id}/checkpoints", response_model=Checkpoint,
-             dependencies=[Depends(require("sdk"))])
+             dependencies=[Depends(require_run_ingest)])
 async def register_checkpoint(run_id: str, body: CheckpointRegisterRequest,
                               ctx: AppCtx = Depends(get_ctx)) -> Checkpoint:
     """SDK/agent registration path; unique on (run_id, path) so replays dedup."""
     run = await store.get_run(ctx.db, run_id)
     if run is None:
         raise NotFoundError(f"run {run_id} not found")
+    if run.status.is_terminal:
+        raise ValidationError(f"run {run_id} is terminal ({run.status.value})")
     # SDK inside a job may send relative paths (see absolutize)
     path = body.path
     if run.job_id:
@@ -78,6 +80,10 @@ async def recommend_from_evaluations(db, run_ids: list[str]) -> CheckpointRecomm
 @router.get("/checkpoints:recommend", response_model=CheckpointRecommendation)
 async def recommend_checkpoint(run_id: str | None = Query(None),
                                experiment_id: str | None = Query(None),
+                               metric: str | None = Query(None),
+                               suite: str | None = Query(None),
+                               dataset: str | None = Query(None),
+                               dataset_version: str | None = Query(None),
                                ctx: AppCtx = Depends(get_ctx)) -> CheckpointRecommendation:
     """Best checkpoint by the primary metric. Prefers evaluation results; falls back
     to training-run best metrics. Pass a single run_id or a whole experiment_id."""
@@ -94,7 +100,10 @@ async def recommend_checkpoint(run_id: str | None = Query(None),
         if run is None:
             raise NotFoundError(f"run {run_id} not found")
         run_ids = [run_id]
-    rec = await semantics.get_best_checkpoint(ctx.db, run_ids)
+    rec = await semantics.get_best_checkpoint(
+        ctx.db, run_ids, metric,
+        suite=suite, dataset=dataset, dataset_version=dataset_version,
+    )
     if rec is None:
         raise NotFoundError("no checkpoints with the primary metric found "
                             "(set a metric_definitions.is_primary and evaluate or train)")

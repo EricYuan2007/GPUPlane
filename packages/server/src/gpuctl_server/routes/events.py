@@ -12,19 +12,22 @@ from gpuctl_common.enums import EventType
 from gpuctl_common.errors import NotFoundError
 from gpuctl_common.models import Event, EventCreateRequest
 from gpuctl_server import detector, store
-from gpuctl_server.auth import get_ctx, require
+from gpuctl_server.auth import get_ctx, require, require_run_ingest
 from gpuctl_server.ctx import AppCtx
 
 router = APIRouter(tags=["events"], dependencies=[Depends(require("read"))])
 
 
 @router.post("/runs/{run_id}/events", response_model=Event,
-             dependencies=[Depends(require("sdk"))])
+             dependencies=[Depends(require_run_ingest)])
 async def create_event(run_id: str, body: EventCreateRequest,
                        ctx: AppCtx = Depends(get_ctx)) -> Event:
     run = await store.get_run(ctx.db, run_id)
     if run is None:
         raise NotFoundError(f"run {run_id} not found")
+    if run.status.is_terminal:
+        from gpuctl_common.errors import ValidationError
+        raise ValidationError(f"run {run_id} is terminal ({run.status.value})")
     return await detector.emit(ctx.db, ctx.bus, Event(
         type=EventType.CUSTOM, severity=body.severity, run_id=run_id, job_id=run.job_id,
         step=body.step, message=body.message, context=body.context))

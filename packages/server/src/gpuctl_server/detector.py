@@ -175,15 +175,21 @@ async def detect_on_heartbeat(db: Database, bus: PubSub, node_id: str,
 
 
 async def detect_on_sys_metrics(db: Database, bus: PubSub, node_id: str, node_online: bool,
-                                points: list[tuple[int, str, float]]) -> None:
+                                points: list[tuple[int, str, float]],
+                                busy_gpu_indexes: set[int] | None = None) -> None:
     """GPU underutilization: a GPU that sits below the util threshold for a
     sustained window while its node is online is probably stalled (data-loading
     bound, hung dataloader, misconfigured device)."""
+    busy_gpu_indexes = busy_gpu_indexes or set()
     for ts, name, value in points:
         m = re.fullmatch(r"gpu(\d+)\.utilization", name)
         if not m:
             continue
-        _gpu_util_hist[node_id][int(m.group(1))].append((ts, value))
+        gpu_idx = int(m.group(1))
+        if gpu_idx not in busy_gpu_indexes:
+            _gpu_util_hist[node_id].pop(gpu_idx, None)
+            continue
+        _gpu_util_hist[node_id][gpu_idx].append((ts, value))
     for gpu_idx, hist in _gpu_util_hist[node_id].items():
         if len(hist) < GPU_UNDERUTIL_MIN_SAMPLES:
             continue

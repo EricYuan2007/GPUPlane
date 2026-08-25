@@ -17,10 +17,28 @@ def test_spool_append_take_roundtrip(tmp_path):
     s.append("logs:job_1:stdout", {"seq": 2, "lines": ["b"]})
     msgs = s.take("logs:job_1:stdout")
     assert [m["seq"] for m in msgs] == [1, 2]
+    # Rotation is only a prepare step. Until the caller ACKs successful
+    # delivery, a crash/reconnect must see the same batch again.
+    assert [m["seq"] for m in s.take("logs:job_1:stdout")] == [1, 2]
+    s.ack("logs:job_1:stdout")
     assert s.take("logs:job_1:stdout") == []
     # appends after take land in a fresh file (replay-safety)
     s.append("logs:job_1:stdout", {"seq": 3, "lines": ["c"]})
     assert [m["seq"] for m in s.take("logs:job_1:stdout")] == [3]
+    s.ack("logs:job_1:stdout")
+
+
+def test_spool_recovers_replaying_file_after_restart(tmp_path):
+    s = Spool(tmp_path)
+    s.append("events", {"seq": 1})
+    assert s.take("events") == [{"seq": 1}]
+
+    # Simulate process death after rotate/read but before network delivery.
+    restarted = Spool(tmp_path)
+    assert restarted.pending_streams() == ["events"]
+    assert restarted.take("events") == [{"seq": 1}]
+    restarted.ack("events")
+    assert restarted.pending_streams() == []
 
 
 def test_spool_stream_names_sanitized(tmp_path):
@@ -159,6 +177,28 @@ async def test_runner_missing_working_dir_is_dispatch_failed(tmp_path):
     statuses = [m for m in sent if m["type"] == "job_status"]
     assert statuses[-1]["status"] == "FAILED"
     assert statuses[-1]["failure_reason"] == "DISPATCH_FAILED"
+
+
+async def test_evaluate_job_without_result_is_failed(tmp_path):
+    """Exit code zero is not success when the evaluation output contract is absent."""
+    from gpuctl_common.enums import JobType
+
+    sent: list[dict] = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    payload = _dispatch([sys.executable, "-c", "pass"], tmp_path)
+    payload.job.type = JobType.EVALUATE
+    mgr = RunnerManager(tmp_path, send, SeqRegistry())
+    await mgr.start_job(payload, server_http="http://x", sdk_token="", cuda_version="", driver="")
+    for _ in range(100):
+        if "job_test1" not in mgr.running:
+            break
+        await asyncio.sleep(0.1)
+    statuses = [m for m in sent if m["type"] == "job_status"]
+    assert statuses[-1]["status"] == "FAILED"
+    assert statuses[-1]["failure_reason"] == "EVALUATION_RESULT_INVALID"
 
 
 def test_ckpt_primer_skips_preexisting(tmp_path, monkeypatch):
@@ -352,7 +392,9 @@ def test_docker_argv_mirrors_process_semantics(tmp_path):
     assert argv[0:2] == ["docker", "run"]
     assert "--name gpuctl-job_d1-a2" in s
     assert "--gpus" in argv and "device=1" in s
+    assert '"device=1"' not in argv
     assert "-e GPUCTL_RUN_ID=run_d1" in s
+    assert f"-v {tmp_path}:{tmp_path}" in s
     assert f"-w {tmp_path}" in s
     assert "pytorch:2.5-cuda" in argv
     assert argv[-2:] == ["python", "train.py"]

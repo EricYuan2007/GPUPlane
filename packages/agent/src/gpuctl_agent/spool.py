@@ -7,6 +7,7 @@ oldest via file rewrite when the file exceeds the limit.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -56,11 +57,12 @@ class Spool:
         return out
 
     def clear(self, stream: str) -> None:
-        try:
-            os.replace(self._path(stream), self._path(stream).with_suffix(".jsonl.bak"))
-            self._path(stream).with_suffix(".jsonl.bak").unlink(missing_ok=True)
-        except OSError:
-            pass
+        for path in (self._path(stream), self._replay_path(stream)):
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+
+    def _replay_path(self, stream: str) -> Path:
+        return self._path(stream).with_suffix(".replaying")
 
     def take(self, stream: str) -> list[dict[str, Any]]:
         """Atomically rotate the stream file away and return its messages.
@@ -69,13 +71,16 @@ class Spool:
         read here can be lost to a concurrent append (replay-safe).
         """
         path = self._path(stream)
-        if not path.exists():
-            return []
-        bak = path.with_suffix(".replaying")
-        try:
-            os.replace(path, bak)
-        except OSError:
-            return []
+        bak = self._replay_path(stream)
+        # A previous process may have died after rotation but before delivery.
+        # In that case the replaying file is the authoritative unacked batch.
+        if not bak.exists():
+            if not path.exists():
+                return []
+            try:
+                os.replace(path, bak)
+            except OSError:
+                return []
         out = []
         try:
             with open(bak, encoding="utf-8") as f:
@@ -88,11 +93,19 @@ class Spool:
                             continue
         except OSError:
             return []
-        bak.unlink(missing_ok=True)
         return out
 
+    def ack(self, stream: str) -> None:
+        """Commit a prepared replay batch after every frame was delivered."""
+        try:
+            self._replay_path(stream).unlink(missing_ok=True)
+        except OSError as e:
+            log.warning("spool ack failed (%s): %s", stream, e)
+
     def pending_streams(self) -> list[str]:
-        return [p.stem for p in self.dir.glob("*.jsonl")]
+        streams = {p.stem for p in self.dir.glob("*.jsonl")}
+        streams.update(p.stem for p in self.dir.glob("*.replaying"))
+        return sorted(streams)
 
     def _truncate_half(self, path: Path) -> None:
         # keep the newer half; cheap bounded-memory trim

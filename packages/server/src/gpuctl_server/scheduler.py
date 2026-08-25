@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import time
 
 from gpuctl_common.enums import EventSeverity, EventType, FailureReason, JobStatus, RunSource, RunStatus
 from gpuctl_common.models import DispatchJob, Event, Job, Node
@@ -106,25 +105,40 @@ class Scheduler:
 
     async def _check_dispatch_timeouts(self) -> None:
         db = self.ctx.db
-        rows = await db.fetchall("SELECT id FROM jobs WHERE status=?", (JobStatus.DISPATCHING.value,))
+        rows = await db.fetchall(
+            "SELECT id, dispatch_sent_at FROM jobs WHERE status=?", (JobStatus.DISPATCHING.value,)
+        )
         for r in rows:
-            sent = self.ctx.dispatch_sent_at.get(r["id"])
-            if sent is None:
-                continue
-            if time.monotonic() - sent > DISPATCH_ACK_TIMEOUT_S:
-                self.ctx.dispatch_sent_at.pop(r["id"], None)
+            sent = r["dispatch_sent_at"]
+            # NULL means a pre-migration/incomplete dispatch. Requeueing is
+            # safer than letting it own resources forever after a restart.
+            if sent is None or now_ms() - sent > int(DISPATCH_ACK_TIMEOUT_S * 1000):
                 job = await store.get_job(db, r["id"])
                 if job is None or job.status != JobStatus.DISPATCHING:
                     continue
                 row = await db.fetchone("SELECT dispatch_fails FROM jobs WHERE id=?", (r["id"],))
                 fails = (row["dispatch_fails"] if row else 0) + 1
                 await store.free_slots_for_job(db, job.id)
+                if job.cancel_requested:
+                    await store.update_job_status(
+                        db, job.id, JobStatus.CANCELLED,
+                        dispatch_fails=fails, dispatch_sent_at=None,
+                        finished_at=now_ms(), failure_reason=FailureReason.CANCELLED.value,
+                    )
+                    ev = await store.get_evaluation_by_job(db, job.id)
+                    if ev is not None and ev.status in ("QUEUED", "RUNNING"):
+                        await store.update_evaluation_result(
+                            db, ev.id, status=JobStatus.CANCELLED.value,
+                            metrics={}, runtime_s=None,
+                        )
+                    continue
                 if fails >= MAX_DISPATCH_FAILS:
                     await store.update_job_status(
                         db,
                         job.id,
                         JobStatus.FAILED,
                         dispatch_fails=fails,
+                        dispatch_sent_at=None,
                         finished_at=now_ms(),
                         failure_reason=FailureReason.DISPATCH_FAILED.value,
                     )
@@ -140,7 +154,10 @@ class Scheduler:
                         ),
                     )
                 else:
-                    await store.update_job_status(db, job.id, JobStatus.QUEUED, dispatch_fails=fails)
+                    await store.update_job_status(
+                        db, job.id, JobStatus.QUEUED,
+                        dispatch_fails=fails, dispatch_sent_at=None,
+                    )
                     await emit(
                         db,
                         self.ctx.bus,
@@ -207,8 +224,10 @@ class Scheduler:
         attempt = job.attempt + 1
         async with db.tx() as conn:
             cur = await conn.execute(
-                "UPDATE jobs SET status=?, attempt=?, node_id=? WHERE id=? AND status=?",
-                (JobStatus.DISPATCHING.value, attempt, node_id, job.id, JobStatus.QUEUED.value),
+                "UPDATE jobs SET status=?, attempt=?, node_id=?, dispatch_sent_at=? "
+                "WHERE id=? AND status=?",
+                (JobStatus.DISPATCHING.value, attempt, node_id, now_ms(),
+                 job.id, JobStatus.QUEUED.value),
             )
             if cur.rowcount == 0:
                 return  # someone else grabbed it (cancel etc.)
@@ -225,16 +244,9 @@ class Scheduler:
             experiment_id=job.experiment_id,
         )
         agent_conn = self.ctx.agents.get(node_id)
-        # SDK ingest token injected into the job env (GPUCTL_TOKEN). sdk scope
-        # ONLY — a write-scope token would hand the job full API control
-        # (submit/cancel/backup); missing sdk token degrades to spooled ingest,
-        # not to elevated credentials (P9).
-        token_sdk = next((t.token for t in self.ctx.config.tokens if t.scope == "sdk"), None)
-        if token_sdk is None:
-            log.warning(
-                "no sdk-scope token configured: jobs run without GPUCTL_TOKEN, "
-                "metric ingest will spool until one exists (add a token with scope=sdk)"
-            )
+        # A job gets an opaque credential bound to this run only. A compromised
+        # training process can no longer forge another experiment's metrics.
+        token_sdk = await store.issue_run_ingest_token(db, run.id)
         payload = DispatchJob(
             job=job.model_copy(update={"attempt": attempt}),
             run_id=run.id,
@@ -245,9 +257,10 @@ class Scheduler:
 
         async def _revert() -> None:
             # dispatch never happened: requeue job, free slots, close the orphan run
-            await store.update_job_status(db, job.id, JobStatus.QUEUED)
+            await store.update_job_status(db, job.id, JobStatus.QUEUED, dispatch_sent_at=None)
             await store.free_slots_for_job(db, job.id)
             await store.update_run(db, run.id, status=RunStatus.FAILED.value, finished_at=now_ms())
+            await store.revoke_run_ingest_tokens(db, run.id)
 
         if agent_conn is None:  # agent vanished between pick and send — requeue
             await _revert()
@@ -255,7 +268,6 @@ class Scheduler:
         try:
             async with agent_conn.lock:
                 await agent_conn.ws.send_text(DispatchMsg(payload=payload).model_dump_json())
-            self.ctx.dispatch_sent_at[job.id] = time.monotonic()
         except Exception:
             await _revert()
             return
@@ -285,7 +297,7 @@ async def request_cancel(ctx: AppCtx, job_id: str) -> str:
         raise NotFoundError(f"job {job_id} not found")
     if job.status in (JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED):
         return job.status.value
-    if job.status in (JobStatus.CREATED, JobStatus.QUEUED, JobStatus.DISPATCHING):
+    if job.status in (JobStatus.CREATED, JobStatus.QUEUED):
         await store.update_job_status(
             db,
             job_id,
@@ -306,7 +318,10 @@ async def request_cancel(ctx: AppCtx, job_id: str) -> str:
             ),
         )
         return JobStatus.CANCELLED.value
-    # RUNNING / LOST
+    # DISPATCHING / RUNNING / LOST. A dispatch frame may already be in flight,
+    # so keep its slot until the agent confirms a terminal state (or the
+    # persisted dispatch timeout resolves it). WebSocket ordering guarantees a
+    # cancel sent after dispatch is observed after start_job on the agent.
     await store.update_job_status(db, job_id, job.status, cancel_requested=1)
     await emit(
         db,

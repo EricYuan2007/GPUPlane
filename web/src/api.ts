@@ -96,7 +96,7 @@ export interface RunSummary {
   latest: Record<string, number | null>;   // null = last value non-finite (NaN/Inf, JSON-unsafe)
   trend: Record<string, string>;
   best: Record<string, { value: number; step: number | null; checkpoint_id: string | null }>;
-  health: { warnings?: string[] };
+  health: { warnings?: Array<{ type: string; severity: string; ts: number; message: string }> };
   updated_at: number;
 }
 export interface Run {
@@ -141,6 +141,8 @@ export interface Evaluation {
 export interface CheckpointRecommendation {
   metric: string; direction: string; checkpoint_id: string; run_id: string;
   step: number | null; value: number;
+  tied_checkpoint_ids: string[];
+  source: "evaluation" | "training_fallback";
 }
 
 // ---------------------------------------------------------------- formatting

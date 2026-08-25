@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
+import secrets
 from typing import Any
 
 from gpuctl_common.enums import (
@@ -330,6 +332,37 @@ async def create_run(
     return run
 
 
+def _ingest_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+async def grant_run_ingest_token(db: Database, run_id: str, token: str) -> None:
+    """Bind an existing credential to one run without storing the secret."""
+    await db.execute(
+        "INSERT OR IGNORE INTO run_ingest_tokens (token_hash,run_id,created_at) VALUES (?,?,?)",
+        (_ingest_token_hash(token), run_id, now_ms()),
+    )
+
+
+async def issue_run_ingest_token(db: Database, run_id: str) -> str:
+    """Create an opaque credential whose authority is exactly one run."""
+    token = "gpr_" + secrets.token_urlsafe(32)
+    await grant_run_ingest_token(db, run_id, token)
+    return token
+
+
+async def validate_run_ingest_token(db: Database, run_id: str, token: str) -> bool:
+    row = await db.fetchone(
+        "SELECT 1 AS ok FROM run_ingest_tokens WHERE token_hash=? AND run_id=?",
+        (_ingest_token_hash(token), run_id),
+    )
+    return row is not None
+
+
+async def revoke_run_ingest_tokens(db: Database, run_id: str) -> None:
+    await db.execute("DELETE FROM run_ingest_tokens WHERE run_id=?", (run_id,))
+
+
 async def get_run(db: Database, run_id: str) -> Run | None:
     row = await db.fetchone("SELECT * FROM runs WHERE id=?", (run_id,))
     return _run_from_row(row) if row else None
@@ -487,27 +520,28 @@ async def list_metric_defs(db: Database) -> list[MetricDefinition]:
 async def upsert_metric_def(db: Database, m: MetricDefinition) -> None:
     # Enforce a single primary: setting is_primary=true clears any other primary,
     # so the semantic layer's _primary() can't silently rank by a stale metric.
-    if m.is_primary:
-        await db.execute(
-            "UPDATE metric_definitions SET is_primary=0 "
-            "WHERE is_primary=1 AND name<>?",
-            (m.name,),
+    async with db.tx() as conn:
+        if m.is_primary:
+            await conn.execute(
+                "UPDATE metric_definitions SET is_primary=0 "
+                "WHERE is_primary=1 AND name<>?",
+                (m.name,),
+            )
+        await conn.execute(
+            "INSERT INTO metric_definitions (name,display_name,direction,scope,is_primary,unit,created_at)"
+            " VALUES (?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET display_name=excluded.display_name,"
+            " direction=excluded.direction, scope=excluded.scope, is_primary=excluded.is_primary,"
+            " unit=excluded.unit",
+            (
+                m.name,
+                m.display_name,
+                m.direction.value,
+                m.scope.value,
+                int(m.is_primary),
+                m.unit,
+                m.created_at or now_ms(),
+            ),
         )
-    await db.execute(
-        "INSERT INTO metric_definitions (name,display_name,direction,scope,is_primary,unit,created_at)"
-        " VALUES (?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET display_name=excluded.display_name,"
-        " direction=excluded.direction, scope=excluded.scope, is_primary=excluded.is_primary,"
-        " unit=excluded.unit",
-        (
-            m.name,
-            m.display_name,
-            m.direction.value,
-            m.scope.value,
-            int(m.is_primary),
-            m.unit,
-            m.created_at or now_ms(),
-        ),
-    )
 
 
 async def query_node_metrics(
@@ -880,7 +914,11 @@ async def append_logs_once(
             " (SELECT MAX(seq) FROM log_lines WHERE job_id=? AND stream=?) - ?",
             (job_id, stream, job_id, stream, tail_keep),
         )
-        await conn.execute(_INGEST_SQL, (f"logs:{job_id}:{stream}", seq))
+        # The restart seed is the last durably stored line, not the batch start.
+        # Otherwise a restarted agent reuses old sequence numbers and new log
+        # lines are silently discarded by the primary key conflict.
+        end_seq = seq + max(len(lines) - 1, 0)
+        await conn.execute(_INGEST_SQL, (f"logs:{job_id}:{stream}", end_seq))
         return True
 
 

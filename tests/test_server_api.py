@@ -504,6 +504,52 @@ def test_evaluation_job_and_checkpoint_recommendation(client):
     assert rec["metric"] == "acc" and rec["direction"] == "maximize"
 
 
+def test_checkpoint_ranking_refuses_incompatible_evaluation_protocols(client):
+    import asyncio
+
+    from gpuctl_server.gateway import _attach_eval_result
+
+    rid = client.post(
+        "/api/v1/runs", headers=SDK, json={"name": "protocols", "project": "p"}
+    ).json()["id"]
+    c1 = client.post(
+        f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+        json={"path": "/tmp/proto-1", "step": 1},
+    ).json()
+    c2 = client.post(
+        f"/api/v1/runs/{rid}/checkpoints", headers=SDK,
+        json={"path": "/tmp/proto-2", "step": 2},
+    ).json()
+    client.put(
+        "/api/v1/metric-definitions/acc", headers=WRITE,
+        json={"name": "acc", "direction": "maximize", "is_primary": True},
+    )
+    e1 = client.post(
+        f"/api/v1/checkpoints/{c1['id']}/evaluations", headers=WRITE,
+        json={"command": ["true"], "suite": "clean", "dataset": "test",
+              "dataset_version": "v1"},
+    ).json()
+    e2 = client.post(
+        f"/api/v1/checkpoints/{c2['id']}/evaluations", headers=WRITE,
+        json={"command": ["true"], "suite": "debug", "dataset": "easy",
+              "dataset_version": "v1"},
+    ).json()
+    ctx = client.app.state.ctx
+    asyncio.run(_attach_eval_result(ctx, e1["job_id"], {"metrics": {"acc": 0.8}}))
+    asyncio.run(_attach_eval_result(ctx, e2["job_id"], {"metrics": {"acc": 0.99}}))
+
+    ambiguous = client.get(f"/api/v1/checkpoints:recommend?run_id={rid}", headers=WRITE)
+    assert ambiguous.status_code == 422
+    selected = client.get(
+        f"/api/v1/checkpoints:recommend?run_id={rid}&suite=clean&dataset=test&dataset_version=v1",
+        headers=WRITE,
+    ).json()
+    assert selected["checkpoint_id"] == c1["id"]
+    assert selected["evaluation_protocol"] == {
+        "suite": "clean", "dataset": "test", "dataset_version": "v1"
+    }
+
+
 def test_evaluation_rejects_checkpoint_path_shared_across_runs(client):
     """A physical path is mutable; two logical owners make evaluation unsafe."""
     r1 = client.post("/api/v1/runs", headers=SDK, json={"name": "one"}).json()
@@ -1101,8 +1147,7 @@ def test_get_job_returns_run_id(client):
 
 
 def test_retry_increments_attempt(client):
-    """Regression: retry_job re-queued but did not bump `attempt`, so the retry
-    count was invisible. Now each retry increments attempt."""
+    """Requeue does not consume an attempt; only an actual dispatch does."""
     import asyncio
 
     from gpuctl_common.enums import JobStatus
@@ -1116,10 +1161,197 @@ def test_retry_increments_attempt(client):
     asyncio.run(fail())
 
     r1 = client.post(f"/api/v1/jobs/{job['id']}/retry", headers=WRITE).json()
-    assert r1["attempt"] == 1, "first retry -> attempt 1"
+    assert r1["attempt"] == 0
     asyncio.run(fail())  # re-fail to allow a second retry
     r2 = client.post(f"/api/v1/jobs/{job['id']}/retry", headers=WRITE).json()
-    assert r2["attempt"] == 2, "second retry -> attempt 2"
+    assert r2["attempt"] == 0
+
+
+def test_log_ingest_cursor_tracks_last_line(tmp_path):
+    """Restart seeding must continue after the last stored line, not batch start."""
+    import asyncio
+
+    from gpuctl_common.models import JobSubmit
+    from gpuctl_server import store
+    from gpuctl_server.db import Database
+
+    async def run():
+        db = Database(tmp_path / "cursor.db")
+        await db.connect()
+        try:
+            job = await store.create_job(db, JobSubmit(name="j", command=["true"]))
+            assert await store.append_logs_once(db, job.id, "stdout", 1, ["a"] * 200)
+            assert await store.append_logs_once(db, job.id, "stdout", 201, ["b"] * 200)
+            row = await db.fetchone(
+                "SELECT seq FROM ingest_cursors WHERE stream=?", (f"logs:{job.id}:stdout",)
+            )
+            assert row == {"seq": 400}
+            assert await store.append_logs_once(db, job.id, "stdout", 401, ["c"] * 10)
+            count = await db.fetchone(
+                "SELECT COUNT(*) AS n, MAX(seq) AS max_seq FROM log_lines WHERE job_id=?",
+                (job.id,),
+            )
+            assert count == {"n": 410, "max_seq": 410}
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_metric_primary_is_atomic_under_concurrency(tmp_path):
+    import asyncio
+
+    from gpuctl_common.enums import MetricDirection, MetricScope
+    from gpuctl_common.models import MetricDefinition
+    from gpuctl_server import store
+    from gpuctl_server.db import Database
+
+    async def run():
+        db = Database(tmp_path / "primary.db")
+        await db.connect()
+        try:
+            await asyncio.gather(
+                store.upsert_metric_def(db, MetricDefinition(
+                    name="eval/a", direction=MetricDirection.MAXIMIZE,
+                    scope=MetricScope.EVAL, is_primary=True)),
+                store.upsert_metric_def(db, MetricDefinition(
+                    name="eval/b", direction=MetricDirection.MINIMIZE,
+                    scope=MetricScope.EVAL, is_primary=True)),
+            )
+            defs = await store.list_metric_defs(db)
+            assert len([m for m in defs if m.is_primary]) == 1
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_dispatch_timeout_survives_server_restart(tmp_path):
+    import asyncio
+
+    from gpuctl_common.enums import JobStatus
+    from gpuctl_common.models import JobSubmit, ServerConfig
+    from gpuctl_common.timeutil import now_ms
+    from gpuctl_server import store
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.db import Database
+    from gpuctl_server.pubsub import PubSub
+    from gpuctl_server.scheduler import DISPATCH_ACK_TIMEOUT_S, Scheduler
+
+    async def run():
+        db = Database(tmp_path / "dispatch.db")
+        await db.connect()
+        try:
+            job = await store.create_job(db, JobSubmit(name="j", command=["true"]))
+            await store.update_job_status(
+                db, job.id, JobStatus.DISPATCHING,
+                dispatch_sent_at=now_ms() - int((DISPATCH_ACK_TIMEOUT_S + 1) * 1000),
+            )
+            # Fresh AppCtx models a server restart: no process-local timer exists.
+            ctx = AppCtx(config=ServerConfig(data_dir=str(tmp_path)), db=db, bus=PubSub())
+            await Scheduler(ctx)._check_dispatch_timeouts()
+            assert (await store.get_job(db, job.id)).status == JobStatus.QUEUED
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_cancel_dispatched_job_keeps_slot_until_agent_confirms(tmp_path):
+    """A dispatch frame may already be in flight; cancellation must not free its GPU early."""
+    import asyncio
+
+    from gpuctl_common.enums import JobStatus
+    from gpuctl_common.models import GpuInfo, HardwareInfo, JobSubmit, ServerConfig
+    from gpuctl_server import store
+    from gpuctl_server.ctx import AgentConn, AppCtx
+    from gpuctl_server.db import Database
+    from gpuctl_server.pubsub import PubSub
+    from gpuctl_server.scheduler import request_cancel
+
+    async def run():
+        db = Database(tmp_path / "cancel.db")
+        await db.connect()
+        try:
+            node = await store.upsert_node(
+                db, "n1", "0.1", HardwareInfo(gpus=[GpuInfo(index=0)]), labels=[]
+            )
+            job = await store.create_job(db, JobSubmit(name="j", command=["true"]))
+            slot = (await store.list_slots(db, node.id))[0]
+            await store.update_job_status(
+                db, job.id, JobStatus.DISPATCHING, node_id=node.id, attempt=1
+            )
+            await db.execute(
+                "UPDATE gpu_slots SET owner_job_id=? WHERE id=?", (job.id, slot.id)
+            )
+            sent: list[str] = []
+
+            class FakeWs:
+                async def send_text(self, msg: str) -> None:
+                    sent.append(msg)
+
+            ctx = AppCtx(config=ServerConfig(data_dir=str(tmp_path)), db=db, bus=PubSub())
+            ctx.agents.register(AgentConn(node_id=node.id, ws=FakeWs()))
+            assert await request_cancel(ctx, job.id) == "cancel-requested"
+            updated = await store.get_job(db, job.id)
+            assert updated.status == JobStatus.DISPATCHING
+            assert updated.cancel_requested is True
+            assert (await store.list_slots(db, node.id))[0].owner_job_id == job.id
+            assert sent and '"type":"cancel"' in sent[0]
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_read_token_cannot_see_job_environment_secrets(client):
+    job = client.post(
+        "/api/v1/jobs", headers=WRITE,
+        json={"name": "secret-job", "command": ["true"],
+              "env": {"HF_TOKEN": "super-secret", "MODE": "train"}},
+    ).json()
+    assert job["env"]["HF_TOKEN"] == "super-secret"  # admin can inspect its submission
+
+    read_view = client.get(
+        f"/api/v1/jobs/{job['id']}", headers={"Authorization": "Bearer t-read"}
+    ).json()
+    assert read_view["env"] == {"HF_TOKEN": "***", "MODE": "***"}
+
+
+def test_agent_cannot_write_another_nodes_run(tmp_path):
+    import asyncio
+
+    from gpuctl_common.enums import RunSource
+    from gpuctl_common.models import HardwareInfo, MetricBatch, MetricPoint, ServerConfig
+    from gpuctl_common.ws import RunMetricsMsg
+    from gpuctl_server import store
+    from gpuctl_server.ctx import AppCtx
+    from gpuctl_server.db import Database
+    from gpuctl_server.gateway import _handle
+    from gpuctl_server.pubsub import PubSub
+
+    async def run():
+        db = Database(tmp_path / "ownership.db")
+        await db.connect()
+        try:
+            n1 = await store.upsert_node(db, "n1", "0.1", HardwareInfo(), labels=[])
+            n2 = await store.upsert_node(db, "n2", "0.1", HardwareInfo(), labels=[])
+            foreign = await store.create_run(
+                db, job_id=None, attempt=None, node_id=n2.id,
+                source=RunSource.JOB, name="foreign",
+            )
+            ctx = AppCtx(config=ServerConfig(data_dir=str(tmp_path)), db=db, bus=PubSub())
+            msg = RunMetricsMsg(batch=MetricBatch(
+                run_id=foreign.id, seq=1,
+                points=[MetricPoint(name="eval/accuracy", ts=1, step=1, value=0.99)],
+            ))
+            await _handle(ctx, n1.id, msg)
+            rows = await store.query_metrics(db, foreign.id, None, None)
+            assert rows == []
+        finally:
+            await db.close()
+
+    asyncio.run(run())
 
 
 def test_finalize_job_retry_classification(tmp_path):
@@ -1245,9 +1477,7 @@ def test_graceful_disconnect_keeps_jobs_running(tmp_path):
 
 
 def test_dispatch_injects_sdk_token_only(tmp_path):
-    """P9: jobs receive an sdk-scope ingest token — never the write-scope admin
-    token (which would let job code submit/cancel/backup). No sdk token
-    configured -> no GPUCTL_TOKEN at all (spooled ingest), not admin creds."""
+    """Every dispatched job receives a fresh credential bound to only its run."""
     import asyncio
 
     from gpuctl_common.models import (
@@ -1275,7 +1505,7 @@ def test_dispatch_injects_sdk_token_only(tmp_path):
                 async def send_text(self, msg: str) -> None:
                     sent.append(msg)
 
-            # sdk-scope token configured: it is injected
+            # Configured global credentials are never injected into job code.
             ctx = AppCtx(
                 config=ServerConfig(
                     data_dir=str(tmp_path),
@@ -1294,9 +1524,12 @@ def test_dispatch_injects_sdk_token_only(tmp_path):
             )
             await Scheduler(ctx)._dispatch_next()
             dispatched = DispatchMsg.model_validate_json(sent[0])
-            assert dispatched.payload.token_sdk == "t-sdk"
+            token1 = dispatched.payload.token_sdk
+            assert token1 and token1.startswith("gpr_")
+            assert token1 not in {"t-sdk", "t-admin-write"}
+            assert await store.validate_run_ingest_token(db, dispatched.payload.run_id, token1)
 
-            # write-only config: token_sdk must be None (old code injected t-admin-write)
+            # A second run gets a different token, even with no configured SDK token.
             sent.clear()
             ctx2 = AppCtx(
                 config=ServerConfig(
@@ -1314,7 +1547,10 @@ def test_dispatch_injects_sdk_token_only(tmp_path):
             await Scheduler(ctx2)._dispatch_next()
             dispatched2 = DispatchMsg.model_validate_json(sent[0])
             assert dispatched2.payload.job.id == job2.id
-            assert dispatched2.payload.token_sdk is None
+            token2 = dispatched2.payload.token_sdk
+            assert token2 and token2 != token1
+            assert await store.validate_run_ingest_token(db, dispatched2.payload.run_id, token2)
+            assert not await store.validate_run_ingest_token(db, dispatched2.payload.run_id, token1)
         finally:
             await db.close()
 

@@ -204,11 +204,16 @@ class Agent:
             if not streams:
                 break
             for s in streams:
-                for msg in self.spool.take(s):
+                batch = self.spool.take(s)
+                for msg in batch:
                     await self._send_live(msg)
                     total += 1
                     if total % 200 == 0:
                         await asyncio.sleep(REPLAY_DELAY_S)
+                # take() is deliberately non-destructive. Only commit the batch
+                # after all of it reached the websocket without an exception.
+                if batch:
+                    self.spool.ack(s)
         # atomic in asyncio: no awaits between the check and the flag flip
         if not self.spool.pending_streams():
             self.replaying = False

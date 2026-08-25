@@ -105,12 +105,12 @@ async def test_overfitting_silent_on_short_4point_healthy_val(db):
     assert EventType.OVERFITTING_SUSPECTED.value not in await _types(db, "run_h4")
 
 
-async def test_gpu_underutilized_fires_on_sustained_idle(db):
+async def test_gpu_underutilized_fires_on_sustained_idle_while_allocated(db):
     bus = PubSub()
     base = 1_000_000
     # 60 samples over ~10 min, all at 5% util
     pts = [(base + i * 10_000, "gpu0.utilization", 5.0) for i in range(60)]
-    await detector.detect_on_sys_metrics(db, bus, "nd_1", True, pts)
+    await detector.detect_on_sys_metrics(db, bus, "nd_1", True, pts, busy_gpu_indexes={0})
     rows = await db.fetchall("SELECT type FROM events WHERE node_id=?", ("nd_1",))
     assert EventType.GPU_UNDERUTILIZED.value in {r["type"] for r in rows}
 
@@ -119,9 +119,20 @@ async def test_gpu_underutilized_silent_when_busy_or_offline(db):
     bus = PubSub()
     base = 2_000_000
     busy = [(base + i * 10_000, "gpu0.utilization", 85.0) for i in range(60)]
-    await detector.detect_on_sys_metrics(db, bus, "nd_busy", True, busy)
+    await detector.detect_on_sys_metrics(db, bus, "nd_busy", True, busy, busy_gpu_indexes={0})
     idle_but_offline = [(base + i * 10_000, "gpu0.utilization", 5.0) for i in range(60)]
-    await detector.detect_on_sys_metrics(db, bus, "nd_off", False, idle_but_offline)
+    await detector.detect_on_sys_metrics(
+        db, bus, "nd_off", False, idle_but_offline, busy_gpu_indexes={0}
+    )
     rows = await db.fetchall("SELECT node_id FROM events WHERE type=?",
                              (EventType.GPU_UNDERUTILIZED.value,))
     assert rows == []
+
+
+async def test_gpu_underutilized_silent_when_gpu_is_unallocated(db):
+    bus = PubSub()
+    base = 3_000_000
+    pts = [(base + i * 10_000, "gpu0.utilization", 0.0) for i in range(60)]
+    await detector.detect_on_sys_metrics(db, bus, "nd_idle", True, pts, busy_gpu_indexes=set())
+    rows = await db.fetchall("SELECT type FROM events WHERE node_id=?", ("nd_idle",))
+    assert EventType.GPU_UNDERUTILIZED.value not in {r["type"] for r in rows}

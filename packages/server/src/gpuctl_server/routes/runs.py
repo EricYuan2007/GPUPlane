@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from gpuctl_common.enums import EventSeverity, EventType, RunSource, RunStatus
 from gpuctl_common.errors import NotFoundError, ValidationError
@@ -19,14 +19,16 @@ from gpuctl_common.models import (
 )
 from gpuctl_common.timeutil import now_ms
 from gpuctl_server import detector, store, summary
-from gpuctl_server.auth import get_ctx, require
+from gpuctl_server.auth import get_ctx, request_token, require, require_run_ingest
 from gpuctl_server.ctx import AppCtx
 
 router = APIRouter(tags=["runs"])
 
 
 @router.post("/runs", response_model=Run, dependencies=[Depends(require("sdk"))])
-async def create_sdk_run(body: RunCreateRequest, ctx: AppCtx = Depends(get_ctx)) -> Run:
+async def create_sdk_run(
+    body: RunCreateRequest, request: Request, ctx: AppCtx = Depends(get_ctx)
+) -> Run:
     """SDK self-registration (bare `python train.py` outside the platform)."""
     project_id = await store.ensure_project(ctx.db, body.project)
     experiment_id = (
@@ -45,6 +47,9 @@ async def create_sdk_run(body: RunCreateRequest, ctx: AppCtx = Depends(get_ctx))
         experiment_id=experiment_id,
     )
     await store.update_run(ctx.db, run.id, started_at=now_ms())
+    token = request_token(request)
+    assert token is not None  # require("sdk") already authenticated it
+    await store.grant_run_ingest_token(ctx.db, run.id, token)
     await detector.emit(
         ctx.db,
         ctx.bus,
@@ -61,7 +66,7 @@ async def create_sdk_run(body: RunCreateRequest, ctx: AppCtx = Depends(get_ctx))
     return created
 
 
-@router.post("/runs/{run_id}/finish", dependencies=[Depends(require("sdk"))])
+@router.post("/runs/{run_id}/finish", dependencies=[Depends(require_run_ingest)])
 async def finish_run(run_id: str, body: RunFinishRequest, ctx: AppCtx = Depends(get_ctx)) -> dict:
     run = await store.get_run(ctx.db, run_id)
     if run is None:
@@ -157,7 +162,7 @@ async def query_metrics(
     return {"run_id": run_id, "series": series}
 
 
-@router.post("/runs/{run_id}/metrics:batch", dependencies=[Depends(require("sdk"))])
+@router.post("/runs/{run_id}/metrics:batch", dependencies=[Depends(require_run_ingest)])
 async def ingest_metrics(run_id: str, batch: MetricBatch, ctx: AppCtx = Depends(get_ctx)) -> dict:
     """SDK ingest path (GPUCTL_TOKEN with sdk/write scope). Idempotent by (run_id, seq)."""
     if batch.run_id != run_id:
@@ -165,6 +170,8 @@ async def ingest_metrics(run_id: str, batch: MetricBatch, ctx: AppCtx = Depends(
     run = await store.get_run(ctx.db, run_id)
     if run is None:
         raise NotFoundError(f"run {run_id} not found")
+    if run.status.is_terminal:
+        raise ValidationError(f"run {run_id} is terminal ({run.status.value})")
     if not batch.points:
         return {"accepted": 0, "dedup": True}
     # cursor + insert in one tx: a failed insert must NOT burn the seq, or the

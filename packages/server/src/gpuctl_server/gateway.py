@@ -20,6 +20,7 @@ from gpuctl_common.enums import (
 from gpuctl_common.models import Event
 from gpuctl_common.timeutil import now_ms
 from gpuctl_common.ws import (
+    CancelMsg,
     CheckpointSeenMsg,
     EventMsg,
     HeartbeatMsg,
@@ -151,16 +152,28 @@ async def _handle(ctx: AppCtx, node_id: str, m) -> None:  # noqa: C901
         if await store.insert_node_metrics_once(db, f"sys_metrics:{node_id}", b.seq, pts):
             node = await store.get_node(db, node_id)
             online = node is not None and node.status.value == "ONLINE"
-            await detector.detect_on_sys_metrics(db, ctx.bus, node_id, online, pts)
+            busy = {
+                slot.gpu_index for slot in await store.list_slots(db, node_id)
+                if slot.owner_job_id is not None
+            }
+            await detector.detect_on_sys_metrics(
+                db, ctx.bus, node_id, online, pts, busy_gpu_indexes=busy
+            )
 
     elif isinstance(m, RunMetricsMsg):
         mb = m.batch
+        if not await _run_owned_by_node(db, mb.run_id, node_id):
+            log.warning("node %s attempted metrics write to foreign run %s", node_id, mb.run_id)
+            return
         if await store.insert_metrics_once(db, mb.run_id, mb.seq, mb.points):
             await summary.update_summary_on_metrics(db, mb.run_id, mb.points)
             run = await store.get_run(db, mb.run_id)
             await detector.detect_on_metrics(db, ctx.bus, mb.run_id, mb.points, run.job_id if run else None)
 
     elif isinstance(m, LogBatchMsg):
+        if not await _job_owned_by_node(db, m.job_id, node_id, m.attempt):
+            log.warning("node %s attempted log write to foreign job %s", node_id, m.job_id)
+            return
         if await store.append_logs_once(
             db, m.job_id, m.stream, m.seq, m.lines, tail_keep=ctx.config.log_tail_lines
         ):
@@ -170,15 +183,27 @@ async def _handle(ctx: AppCtx, node_id: str, m) -> None:  # noqa: C901
         await detector.detect_on_log_lines(db, ctx.bus, m.job_id, run_id, m.lines)
 
     elif isinstance(m, EventMsg):
+        if m.event.job_id and not await _job_owned_by_node(db, m.event.job_id, node_id):
+            log.warning("node %s attempted event write to foreign job %s", node_id, m.event.job_id)
+            return
+        if m.event.run_id and not await _run_owned_by_node(db, m.event.run_id, node_id):
+            log.warning("node %s attempted event write to foreign run %s", node_id, m.event.run_id)
+            return
         m.event.node_id = m.event.node_id or node_id
         await detector.emit(db, ctx.bus, m.event)
         if m.event.run_id:
             await summary.refresh_health(db, m.event.run_id)
 
     elif isinstance(m, JobStatusMsg):
+        if not await _job_owned_by_node(db, m.job_id, node_id, m.attempt):
+            log.warning("node %s attempted status write to foreign job %s", node_id, m.job_id)
+            return
         await _on_job_status(ctx, node_id, m)
 
     elif isinstance(m, CheckpointSeenMsg):
+        if not await _run_owned_by_node(db, m.run_id, node_id):
+            log.warning("node %s attempted checkpoint write to foreign run %s", node_id, m.run_id)
+            return
         from gpuctl_common.ids import new_id
         from gpuctl_common.models import Checkpoint
 
@@ -213,6 +238,18 @@ async def _handle(ctx: AppCtx, node_id: str, m) -> None:  # noqa: C901
         await _on_reconcile(ctx, node_id, m)
 
 
+async def _job_owned_by_node(db, job_id: str, node_id: str, attempt: int | None = None) -> bool:
+    job = await store.get_job(db, job_id)
+    if job is None or job.node_id != node_id:
+        return False
+    return attempt is None or job.attempt == attempt
+
+
+async def _run_owned_by_node(db, run_id: str, node_id: str) -> bool:
+    run = await store.get_run(db, run_id)
+    return run is not None and run.node_id == node_id
+
+
 async def _current_run_id(db, job_id: str, attempt: int) -> str | None:
     row = await db.fetchone(
         "SELECT id FROM runs WHERE job_id=? AND attempt=? ORDER BY created_at DESC LIMIT 1", (job_id, attempt)
@@ -225,12 +262,20 @@ async def _on_job_status(ctx: AppCtx, node_id: str, m: JobStatusMsg) -> None:
     job = await store.get_job(db, m.job_id)
     if job is None:
         return
-    ctx.dispatch_sent_at.pop(m.job_id, None)
     run_id = await _current_run_id(db, m.job_id, m.attempt)
 
     if m.status == "RUNNING":
         if job.status in (JobStatus.DISPATCHING, JobStatus.QUEUED, JobStatus.LOST):
-            await store.update_job_status(db, m.job_id, JobStatus.RUNNING, started_at=now_ms())
+            await store.update_job_status(
+                db, m.job_id, JobStatus.RUNNING,
+                started_at=now_ms(), dispatch_sent_at=None,
+            )
+        if job.type.value == "EVALUATE":
+            ev = await store.get_evaluation_by_job(db, m.job_id)
+            if ev is not None and ev.status == "QUEUED":
+                await store.update_evaluation_result(
+                    db, ev.id, status="RUNNING", metrics=ev.metrics, runtime_s=ev.runtime_s
+                )
         if run_id:
             fields: dict = {"status": RunStatus.RUNNING.value, "started_at": now_ms()}
             if m.env_snapshot:
@@ -317,6 +362,7 @@ async def finalize_job(
         FailureReason.OOM.value,
         FailureReason.EXIT_CODE.value,
         FailureReason.DISPATCH_FAILED.value,
+        FailureReason.EVALUATION_RESULT_INVALID.value,
     }
     retryable = final == JobStatus.FAILED and failure_reason not in _NO_RETRY
     if retryable and job.attempt < job.max_attempts and not job.cancel_requested:
@@ -344,6 +390,8 @@ async def finalize_job(
     await store.update_job_status(
         db, job_id, final, exit_code=exit_code, failure_reason=failure_reason, finished_at=now_ms()
     )
+    if run_id:
+        await store.revoke_run_ingest_tokens(db, run_id)
     await store.free_slots_for_job(db, job_id)
     if run_id:
         run_status = {
@@ -403,6 +451,10 @@ async def _on_reconcile(ctx: AppCtx, node_id: str, m: ReconcileMsg) -> None:
                     message=f"Job {job.name} recovered to RUNNING after reconcile",
                 ),
             )
+            if job.cancel_requested and (conn := ctx.agents.get(node_id)):
+                with contextlib.suppress(Exception):
+                    async with conn.lock:
+                        await conn.ws.send_text(CancelMsg(job_id=job.id).model_dump_json())
         elif key in agent_exited:
             code = agent_exited[key]
             final = JobStatus.SUCCEEDED if code == 0 else JobStatus.FAILED
@@ -417,15 +469,18 @@ async def _on_reconcile(ctx: AppCtx, node_id: str, m: ReconcileMsg) -> None:
             )
         else:
             # agent knows nothing about it: process is gone with the disconnect
+            final = JobStatus.CANCELLED if job.cancel_requested else JobStatus.FAILED
+            reason = FailureReason.CANCELLED if job.cancel_requested else FailureReason.LOST
             await store.update_job_status(
-                db, job.id, JobStatus.FAILED, finished_at=now_ms(), failure_reason=FailureReason.LOST.value
+                db, job.id, final, finished_at=now_ms(), failure_reason=reason.value
             )
             await store.free_slots_for_job(db, job.id)
             rows = await db.fetchall(
                 "SELECT id FROM runs WHERE job_id=? AND status=?", (job.id, RunStatus.LOST.value)
             )
             for r in rows:
-                await store.update_run(db, r["id"], status=RunStatus.FAILED.value, finished_at=now_ms())
+                run_status = RunStatus.CANCELLED if job.cancel_requested else RunStatus.FAILED
+                await store.update_run(db, r["id"], status=run_status.value, finished_at=now_ms())
 
 
 def _token_scope(ctx: AppCtx, token: str) -> str | None:

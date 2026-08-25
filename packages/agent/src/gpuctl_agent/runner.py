@@ -131,7 +131,7 @@ class RunnerManager:
 
         if is_docker:
             argv = self._docker_argv(job, env, payload, job_dir)
-            spawn_cwd = cwd          # docker -w handles the in-container workdir
+            spawn_cwd = None         # docker -w handles the in-container workdir
         else:
             argv = job.command
             spawn_cwd = cwd
@@ -282,10 +282,14 @@ class RunnerManager:
             runtime.write_text(json.dumps(meta, indent=2))
         except OSError:
             pass
-        # EVALUATE jobs: read the result JSON the eval command wrote (best-effort)
+        # EVALUATE jobs have a stronger success contract than ordinary commands:
+        # exit 0 without a valid result must fail instead of stranding the
+        # server-side Evaluation in QUEUED forever.
         eval_result = None
         if status == "SUCCEEDED" and rj.payload.job.type.value == "EVALUATE":
             eval_result = self._read_eval_result(rj)
+            if eval_result is None:
+                status, reason = "FAILED", "EVALUATION_RESULT_INVALID"
         await self._report(
             rj.payload.job.id, rj.payload.attempt, status, exit_code=exit_code,
             failure_reason=reason, eval_result=eval_result)
@@ -320,12 +324,21 @@ class RunnerManager:
         argv = ["docker", "run", "--rm", "--name", name]
         gpus = payload.allocated_gpu_indexes
         if gpus:
-            argv += ["--gpus", f'"device={",".join(str(i) for i in gpus)}"']
-        for k, v in env.items():
+            argv += ["--gpus", f'device={",".join(str(i) for i in gpus)}']
+        controlled = {
+            "PYTHONUNBUFFERED", "GPUCTL_RUN_ID", "GPUCTL_JOB_ID", "GPUCTL_SERVER",
+            "GPUCTL_TOKEN", "GPUCTL_EVAL_OUTPUT", "GPUCTL_EVAL_CHECKPOINT",
+            "CUDA_VISIBLE_DEVICES",
+        }
+        for k in sorted(set(job.env) | controlled):
+            if k not in env:
+                continue
+            v = env[k]
             argv += ["-e", f"{k}={v}"]
         wd = job.working_dir
         if wd:
-            argv += ["-w", os.path.expanduser(wd)]
+            host_wd = os.path.abspath(os.path.expanduser(wd))
+            argv += ["-v", f"{host_wd}:{host_wd}", "-w", host_wd]
         # mount the job dir so eval results / logs are reachable inside
         argv += ["-v", f"{job_dir}:{job_dir}"]
         argv.append(job.image)

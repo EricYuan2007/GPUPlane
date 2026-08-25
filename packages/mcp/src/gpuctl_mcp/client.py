@@ -11,6 +11,17 @@ from typing import Any
 
 import httpx
 
+
+def _duration_seconds(value: str) -> int:
+    """Parse the compact MCP duration contract into REST's integer seconds."""
+    import re
+
+    m = re.fullmatch(r"([1-9][0-9]*)([smhd])", value.strip().lower())
+    if not m:
+        raise ValueError("window must look like 30s, 15m, 6h, or 7d")
+    factors = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    return int(m.group(1)) * factors[m.group(2)]
+
 # server returns the api base under /api/v1
 API = "/api/v1"
 
@@ -102,8 +113,9 @@ class ServerClient:
         # list from being serialized as repeated ?names=a&names=b (which FastAPI
         # binds to a single value, silently dropping all but one).
         names_param = ",".join(names) if names else None
+        window_s = _duration_seconds(window) if window else None
         return await self._get(f"/runs/{run_id}/metrics", names=names_param,
-                               window=window, limit=limit)
+                               window_s=window_s, limit=limit)
 
     async def tail_logs(self, job_id: str, stream: str = "combined",
                        tail: int = 200) -> dict:
@@ -145,17 +157,26 @@ class ServerClient:
     async def diagnose_run(self, run_id: str) -> dict:
         return await self._get(f"/runs/{run_id}/diagnosis")
 
-    async def compare_runs(self, ids: list[str], metric: str | None = None) -> dict:
-        return await self._get("/runs/compare", ids=",".join(ids), metric=metric)
+    async def compare_runs(self, ids: list[str], metric: str | None = None, *,
+                           suite: str | None = None, dataset: str | None = None,
+                           dataset_version: str | None = None) -> dict:
+        return await self._get("/runs/compare", ids=",".join(ids), metric=metric,
+                               suite=suite, dataset=dataset, dataset_version=dataset_version)
 
-    async def compare_checkpoints(self, ids: list[str], metric: str | None = None) -> dict:
-        return await self._get("/checkpoints/compare", ids=",".join(ids), metric=metric)
+    async def compare_checkpoints(self, ids: list[str], metric: str | None = None, *,
+                                  suite: str | None = None, dataset: str | None = None,
+                                  dataset_version: str | None = None) -> dict:
+        return await self._get("/checkpoints/compare", ids=",".join(ids), metric=metric,
+                               suite=suite, dataset=dataset, dataset_version=dataset_version)
 
     async def get_best_checkpoint(self, run_id: str | None = None,
                                   experiment_id: str | None = None,
-                                  metric: str | None = None) -> dict:
+                                  metric: str | None = None, *,
+                                  suite: str | None = None, dataset: str | None = None,
+                                  dataset_version: str | None = None) -> dict:
         return await self._get("/checkpoints:recommend",
-                               run_id=run_id, experiment_id=experiment_id, metric=metric)
+                               run_id=run_id, experiment_id=experiment_id, metric=metric,
+                               suite=suite, dataset=dataset, dataset_version=dataset_version)
 
     async def explain_failure(self, run_id: str) -> dict:
         return await self._get(f"/runs/{run_id}/failure")

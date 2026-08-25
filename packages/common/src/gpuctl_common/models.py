@@ -393,6 +393,7 @@ class CheckpointRecommendation(BaseModel):
     # or the training-run summary best ("training_fallback" — weaker; push to
     # evaluate before trusting it). round-7 B3: previously indistinguishable.
     source: str = "evaluation"
+    evaluation_protocol: dict[str, str] | None = None
 
 
 # ---------------------------------------------------------------- v0.3 semantic layer
@@ -439,6 +440,7 @@ class RunComparison(BaseModel):
     runs: list[RunComparisonEntry] = Field(default_factory=list)
     best_run_id: str | None = None
     next_actions: list[NextAction] = Field(default_factory=list)
+    evaluation_protocol: dict[str, str] | None = None
 
 
 class CheckpointComparisonEntry(BaseModel):
@@ -457,6 +459,7 @@ class CheckpointComparison(BaseModel):
     checkpoints: list[CheckpointComparisonEntry] = Field(default_factory=list)
     best_checkpoint_id: str | None = None
     next_actions: list[NextAction] = Field(default_factory=list)
+    evaluation_protocol: dict[str, str] | None = None
 
 
 class FailureExplanation(BaseModel):

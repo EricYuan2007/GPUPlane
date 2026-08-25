@@ -11,11 +11,17 @@ from gpuctl_common.enums import EventSeverity, EventType, JobStatus
 from gpuctl_common.errors import ConflictError, NotFoundError
 from gpuctl_common.models import MAX_I64_SAFE, Event, Job, JobSubmit
 from gpuctl_server import detector, store
-from gpuctl_server.auth import get_ctx, require
+from gpuctl_server.auth import get_ctx, request_token, require, scope_of
 from gpuctl_server.ctx import AppCtx
 from gpuctl_server.scheduler import request_cancel
 
 router = APIRouter(tags=["jobs"])
+
+
+def _read_view(ctx: AppCtx, request: Request, job: Job) -> Job:
+    if scope_of(ctx, request_token(request)) == "write":
+        return job
+    return job.model_copy(update={"env": {key: "***" for key in job.env}})
 
 
 @router.post("/jobs", response_model=Job, dependencies=[Depends(require("write"))])
@@ -34,18 +40,19 @@ async def submit_job(spec: JobSubmit, ctx: AppCtx = Depends(get_ctx)) -> Job:
 
 
 @router.get("/jobs", response_model=list[Job], dependencies=[Depends(require("read"))])
-async def list_jobs(status: str | None = Query(None), limit: int = Query(100, ge=1, le=500),
+async def list_jobs(request: Request, status: str | None = Query(None), limit: int = Query(100, ge=1, le=500),
                     before: int | None = Query(None, ge=0, le=MAX_I64_SAFE),
                     ctx: AppCtx = Depends(get_ctx)) -> list[Job]:
-    return await store.list_jobs(ctx.db, status=status, limit=limit, before=before)
+    jobs = await store.list_jobs(ctx.db, status=status, limit=limit, before=before)
+    return [_read_view(ctx, request, job) for job in jobs]
 
 
 @router.get("/jobs/{job_id}", response_model=Job, dependencies=[Depends(require("read"))])
-async def get_job(job_id: str, ctx: AppCtx = Depends(get_ctx)) -> Job:
+async def get_job(job_id: str, request: Request, ctx: AppCtx = Depends(get_ctx)) -> Job:
     job = await store.get_job(ctx.db, job_id)
     if job is None:
         raise NotFoundError(f"job {job_id} not found")
-    return job
+    return _read_view(ctx, request, job)
 
 
 @router.post("/jobs/{job_id}/cancel", dependencies=[Depends(require("write"))])
@@ -62,7 +69,6 @@ async def retry_job(job_id: str, ctx: AppCtx = Depends(get_ctx)) -> Job:
     if not job.status.is_terminal and job.status != JobStatus.LOST:
         raise ConflictError(f"job is {job.status}, cannot retry")
     await store.update_job_status(ctx.db, job_id, JobStatus.QUEUED,
-                                  attempt=job.attempt + 1,
                                   cancel_requested=0, finished_at=None, exit_code=None,
                                   failure_reason="")
     job = await store.get_job(ctx.db, job_id)

@@ -44,31 +44,49 @@ async def diagnose_run(run_id: str, ctx: AppCtx = Depends(get_ctx)) -> RunDiagno
 @router.get("/runs/compare", response_model=RunComparison)
 async def compare_runs(ids: str = Query(..., description="comma-separated run ids"),
                        metric: str | None = Query(None),
+                       suite: str | None = Query(None),
+                       dataset: str | None = Query(None),
+                       dataset_version: str | None = Query(None),
                        ctx: AppCtx = Depends(get_ctx)) -> RunComparison:
     """Side-by-side semantic comparison of runs; picks a best run by the primary
     metric's best value (direction-aware)."""
-    return await semantics.compare_runs(ctx.db, _split_ids(ids), metric)
+    return await semantics.compare_runs(
+        ctx.db, _split_ids(ids), metric,
+        suite=suite, dataset=dataset, dataset_version=dataset_version,
+    )
 
 
 @router.get("/checkpoints/compare", response_model=CheckpointComparison)
 async def compare_checkpoints(ids: str = Query(..., description="comma-separated checkpoint ids"),
                               metric: str | None = Query(None),
+                              suite: str | None = Query(None),
+                              dataset: str | None = Query(None),
+                              dataset_version: str | None = Query(None),
                               ctx: AppCtx = Depends(get_ctx)) -> CheckpointComparison:
     """Compare checkpoints by their evaluations' primary metric; picks a best
     checkpoint (direction-aware). Checkpoints without evaluations have value null."""
-    return await semantics.compare_checkpoints(ctx.db, _split_ids(ids), metric)
+    return await semantics.compare_checkpoints(
+        ctx.db, _split_ids(ids), metric,
+        suite=suite, dataset=dataset, dataset_version=dataset_version,
+    )
 
 
 @router.get("/experiments/{experiment_id}/best-checkpoint", response_model=CheckpointRecommendation)
 async def experiment_best_checkpoint(experiment_id: str,
                                      metric: str | None = Query(None),
+                                     suite: str | None = Query(None),
+                                     dataset: str | None = Query(None),
+                                     dataset_version: str | None = Query(None),
                                      ctx: AppCtx = Depends(get_ctx)) -> CheckpointRecommendation:
     """Best checkpoint across all runs in an experiment by the primary metric.
     Prefers evaluation results; falls back to training-run best values."""
     if await store.get_experiment(ctx.db, experiment_id) is None:
         raise NotFoundError(f"experiment {experiment_id} not found")
     run_ids = [r.id for r in await store.list_runs(ctx.db, experiment_id=experiment_id, limit=1000)]
-    rec = await semantics.get_best_checkpoint(ctx.db, run_ids, metric)
+    rec = await semantics.get_best_checkpoint(
+        ctx.db, run_ids, metric,
+        suite=suite, dataset=dataset, dataset_version=dataset_version,
+    )
     if rec is None:
         raise NotFoundError("no checkpoints with the primary metric found in this experiment")
     return rec
