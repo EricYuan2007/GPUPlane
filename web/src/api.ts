@@ -145,6 +145,40 @@ export interface LogLine { stream: string; seq: number; ts: number; line: string
 export interface MetricsResp { series: Record<string, [number, number | null, number | null][]> }
 export interface NodeMetricsResp { series: Record<string, [number, number][]> }
 export interface NodeSnapshot { node_id: string; metrics: Record<string, { value: number; ts: number }> }
+
+/** POST /runs/metrics:query — one call for N runs (overlay charts), replacing N+1 GETs. */
+export function queryMetricsBatch(req: {
+  run_ids: string[];
+  names?: string[];
+  step_from?: number;
+  step_to?: number;
+  limit?: number;
+}): Promise<Record<string, MetricsResp>> {
+  return api.post("/runs/metrics:query", req);
+}
+
+export interface MetricPointMsg {
+  run_id: string;
+  name: string;
+  ts: number;
+  step: number | null;
+  value: number | null;
+}
+
+/** Live metric points for one run (SSE). Pair with a step-watermark poll for gap repair. */
+export function streamMetrics(
+  runId: string,
+  names: string[] | undefined,
+  onMessage: (pt: MetricPointMsg) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const q = names?.length ? `?names=${names.map(encodeURIComponent).join(",")}` : "";
+  return streamSse(`/runs/${runId}/metrics/stream${q}`, (data) => {
+    onMessage(JSON.parse(data) as MetricPointMsg);
+  }, signal);
+}
+
+export interface WhoamiResp { name: string | null; scope: string; can_write: boolean }
 export interface Project {
   id: string; name: string; description: string; created_at: number; run_count: number;
 }

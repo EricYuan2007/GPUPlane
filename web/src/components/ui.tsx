@@ -128,3 +128,36 @@ export function RangeInput({ value, onChange, min = 0, max = 1, step = 0.01, for
     </span>
   );
 }
+
+/** Right slide-over drawer (settings panels). Closes on backdrop click / Esc. */
+export function Drawer({ open, onClose, title, children, footer }: {
+  open: boolean;
+  onClose: () => void;
+  title: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-40"
+      onKeyDown={(e) => e.key === "Escape" && onClose()}
+    >
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+      <div className="absolute right-0 top-0 flex h-full w-[440px] max-w-full flex-col border-l border-(--color-border) bg-(--color-panel) shadow-2xl shadow-black/50">
+        <div className="flex items-center border-b border-(--color-border-subtle) px-4 py-2.5">
+          <h2 className="text-sm font-semibold">{title}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="ml-auto rounded border border-(--color-border) px-1.5 py-0.5 text-xs text-(--color-dim) hover:text-(--color-fg) hover:bg-(--color-panel2)"
+          >
+            ✕
+          </button>
+        </div>
+        <div className="scroll-thin flex-1 overflow-y-auto p-4">{children}</div>
+        {footer && <div className="border-t border-(--color-border-subtle) px-4 py-2">{footer}</div>}
+      </div>
+    </div>
+  );
+}
