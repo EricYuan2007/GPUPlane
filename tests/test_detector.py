@@ -51,6 +51,32 @@ async def test_loss_spike_fires_on_sudden_jump(db):
     assert EventType.LOSS_SPIKE.value in await _types(db, "run_s")
 
 
+async def test_first_event_fires_on_fresh_boot(db, monkeypatch):
+    """Regression: on a freshly booted host time.monotonic() is small (< every
+    dedup window). "Never emitted" must not equal "emitted at monotonic 0" —
+    otherwise the first OOM/NaN/spike after a server reboot is silently dropped
+    (this is why these tests only failed on fresh CI VMs, never locally)."""
+    monkeypatch.setattr(detector.time, "monotonic", lambda: 42.0)
+    bus = PubSub()
+    await detector.detect_on_metrics(db, bus, "run_fb",
+                                     _pts("train/loss", [1.0] * 25), None)
+    await detector.detect_on_metrics(db, bus, "run_fb",
+                                     _pts("train/loss", [5.0], start_step=25), None)
+    assert EventType.LOSS_SPIKE.value in await _types(db, "run_fb")
+
+    # ...while a genuine repeat within the 300s window is still suppressed:
+    detector._metric_hist.clear()  # rebuild history; dedup state is kept
+    monkeypatch.setattr(detector.time, "monotonic", lambda: 100.0)  # 58s later
+    await detector.detect_on_metrics(db, bus, "run_fb",
+                                     _pts("train/loss", [1.0] * 25), None)
+    await detector.detect_on_metrics(db, bus, "run_fb",
+                                     _pts("train/loss", [6.0], start_step=25), None)
+    rows = await db.fetchall(
+        "SELECT COUNT(*) AS c FROM events WHERE run_id='run_fb' AND type=?",
+        (EventType.LOSS_SPIKE.value,))
+    assert rows[0]["c"] == 1
+
+
 async def test_loss_spike_ignores_gradual_descent(db):
     bus = PubSub()
     vals = [1.0 * (0.95 ** i) for i in range(40)]  # smooth decay, no spike

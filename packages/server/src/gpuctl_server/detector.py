@@ -50,10 +50,14 @@ OOM_PATTERN = re.compile(
 
 
 def _dedup(key: tuple[str, str], window_s: float) -> bool:
-    """True if we should emit (enough time passed since last emit for this key)."""
+    """True if we should emit (enough time passed since last emit for this key).
+
+    Note: "never emitted" must not be conflated with "emitted at monotonic 0" —
+    on a freshly booted host (uptime < window_s) the latter would swallow the
+    first occurrence of every event. None means never."""
     now = time.monotonic()
-    last = _last_emit.get(key, 0.0)
-    if now - last < window_s:
+    last = _last_emit.get(key)
+    if last is not None and now - last < window_s:
         return False
     _last_emit[key] = now
     return True
