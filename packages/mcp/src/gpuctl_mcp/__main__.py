@@ -36,8 +36,7 @@ def _resolve_can_write(client: ServerClient) -> bool:
             return True
         if not who.get("can_write"):
             typer.echo("gpuctl-mcp: token has read scope only — observe/semantic "
-                       "tools available, control tools (submit/cancel/retry/evaluate) "
-                       "are disabled.", err=True)
+                       "tools available; all control tools are disabled.", err=True)
             return False
         typer.echo(f"gpuctl-mcp: token '{who.get('name')}' has write scope "
                    "(all tools available).", err=True)
