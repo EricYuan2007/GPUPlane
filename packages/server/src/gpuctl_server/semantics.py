@@ -80,15 +80,43 @@ def _better(direction: MetricDirection, a: float | None, b: float | None) -> boo
     return a < b if direction == MetricDirection.MINIMIZE else a > b
 
 
-async def _primary(db: Database, metric: str | None) -> tuple[Any | None, str | None]:
+def _common_primary_scope(runs: list[Run]) -> tuple[str | None, str | None]:
+    """Most-specific ownership scope shared by every run.
+
+    Cross-experiment comparisons deliberately ignore experiment overrides;
+    cross-project comparisons deliberately ignore project overrides.
+    """
+    if not runs:
+        return None, None
+    first_project = runs[0].project_id
+    project_id = (
+        first_project
+        if first_project is not None and all(r.project_id == first_project for r in runs)
+        else None
+    )
+    first_experiment = runs[0].experiment_id
+    experiment_id = (
+        first_experiment
+        if project_id and first_experiment is not None
+        and all(r.experiment_id == first_experiment for r in runs)
+        else None
+    )
+    return project_id, experiment_id
+
+
+async def _primary(
+    db: Database, metric: str | None, *, runs: list[Run] | None = None
+) -> tuple[Any | None, str | None]:
     """Resolve the effective primary metric definition: explicit override, else the
     registered is_primary metric. Returns (def, name) or (None, None)."""
     if metric:
-        for d in await store.list_metric_defs(db):
-            if d.name == metric:
-                return d, d.name
+        if d := await store.get_metric_def(db, metric):
+            return d, d.name
         return None, metric  # name known but no def registered yet
-    p = await store.primary_metric_def(db)
+    project_id, experiment_id = _common_primary_scope(runs or [])
+    p = await store.primary_metric_def(
+        db, project_id=project_id, experiment_id=experiment_id
+    )
     return p, (p.name if p else None)
 
 
@@ -99,7 +127,7 @@ async def diagnose_run(db: Database, run_id: str) -> RunDiagnosis | None:
     if run is None:
         return None
     s = run.summary
-    primary_def, primary_name = await _primary(db, None)
+    primary_def, primary_name = await _primary(db, None, runs=[run])
     direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
 
     convergence: dict[str, Any] = {}
@@ -268,14 +296,13 @@ async def compare_runs(
     metric — preferring SUCCEEDED checkpoint evaluations (heldout) and falling
     back to the training-run summary best, mirroring get_best_checkpoint so the
     two agree. Returns next_actions."""
-    primary_def, primary_name = await _primary(db, metric)
-    direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
-
     runs = [r for r in [await store.get_run(db, rid) for rid in ids] if r is not None]
     found_run_ids = {run.id for run in runs}
     missing = [rid for rid in ids if rid not in found_run_ids]
     if missing:
         raise NotFoundError(f"runs not found: {missing}")
+    primary_def, primary_name = await _primary(db, metric, runs=runs)
+    direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
     evaluations = [
         ev for run in runs for ev in await store.list_evaluations(db, run_id=run.id)
     ]
@@ -329,14 +356,17 @@ async def compare_checkpoints(db: Database, ids: list[str],
                               dataset_version: str | None = None) -> CheckpointComparison:
     """Compare checkpoints by their evaluations' primary metric. Picks a best
     checkpoint (direction-aware). Checkpoints without evaluations have value None."""
-    primary_def, primary_name = await _primary(db, metric)
-    direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
-
     ckpts = [c for c in [await store.get_checkpoint(db, cid) for cid in ids] if c is not None]
     found_checkpoint_ids = {ckpt.id for ckpt in ckpts}
     missing = [cid for cid in ids if cid not in found_checkpoint_ids]
     if missing:
         raise NotFoundError(f"checkpoints not found: {missing}")
+    owner_runs = [
+        run for run in [await store.get_run(db, ckpt.run_id) for ckpt in ckpts]
+        if run is not None
+    ]
+    primary_def, primary_name = await _primary(db, metric, runs=owner_runs)
+    direction = primary_def.direction if primary_def else MetricDirection.MINIMIZE
     all_evals = [
         ev for ckpt in ckpts for ev in await store.list_evaluations(db, checkpoint_id=ckpt.id)
     ]
@@ -412,7 +442,11 @@ async def get_best_checkpoint(
     back to training-run best metrics (the checkpoint registered at that best step).
     Pure function — callers (REST /checkpoints:recommend, MCP get_best_checkpoint)
     wrap it with HTTP/error concerns."""
-    primary_def, primary_name = await _primary(db, metric)
+    owner_runs = [
+        run for run in [await store.get_run(db, run_id) for run_id in run_ids]
+        if run is not None
+    ]
+    primary_def, primary_name = await _primary(db, metric, runs=owner_runs)
     if primary_def is None or primary_name is None:
         return None
     direction = primary_def.direction

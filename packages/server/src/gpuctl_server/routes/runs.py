@@ -12,6 +12,9 @@ from gpuctl_common.models import (
     Event,
     MetricBatch,
     MetricDefinition,
+    MetricDefinitionUpdate,
+    PrimaryMetricRequest,
+    PrimaryMetricSelection,
     Run,
     RunCreateRequest,
     RunFinishRequest,
@@ -186,8 +189,15 @@ async def ingest_metrics(run_id: str, batch: MetricBatch, ctx: AppCtx = Depends(
 @router.get(
     "/metric-definitions", response_model=list[MetricDefinition], dependencies=[Depends(require("read"))]
 )
-async def list_metric_defs(ctx: AppCtx = Depends(get_ctx)) -> list[MetricDefinition]:
-    return await store.list_metric_defs(ctx.db)
+async def list_metric_defs(
+    project_id: str | None = Query(None),
+    experiment_id: str | None = Query(None),
+    ctx: AppCtx = Depends(get_ctx),
+) -> list[MetricDefinition]:
+    await _validate_primary_scope(ctx, project_id, experiment_id)
+    return await store.list_metric_defs(
+        ctx.db, project_id=project_id, experiment_id=experiment_id
+    )
 
 
 @router.put(
@@ -202,3 +212,47 @@ async def put_metric_def(
     body.name = name
     await store.upsert_metric_def(ctx.db, body)
     return body
+
+
+@router.patch(
+    "/metric-definitions/{name:path}", response_model=MetricDefinition,
+    dependencies=[Depends(require("write"))],
+)
+async def patch_metric_def(
+    name: str, body: MetricDefinitionUpdate, ctx: AppCtx = Depends(get_ctx)
+) -> MetricDefinition:
+    updated = await store.update_metric_def_metadata(ctx.db, name, body)
+    if updated is None:
+        raise NotFoundError(f"metric definition {name} not found")
+    return updated
+
+
+async def _validate_primary_scope(
+    ctx: AppCtx, project_id: str | None, experiment_id: str | None
+) -> None:
+    if project_id and experiment_id:
+        raise ValidationError("pass project_id or experiment_id, not both")
+    if project_id and await store.get_project(ctx.db, project_id) is None:
+        raise NotFoundError(f"project {project_id} not found")
+    if experiment_id and await store.get_experiment(ctx.db, experiment_id) is None:
+        raise NotFoundError(f"experiment {experiment_id} not found")
+
+
+@router.put(
+    "/primary-metric", response_model=PrimaryMetricSelection,
+    dependencies=[Depends(require("write"))],
+)
+async def set_primary_metric(
+    body: PrimaryMetricRequest, ctx: AppCtx = Depends(get_ctx)
+) -> PrimaryMetricSelection:
+    """Set or clear global/project/experiment primary selection.
+
+    Clearing a scoped override restores inheritance from its parent scope.
+    """
+    await _validate_primary_scope(ctx, body.project_id, body.experiment_id)
+    if body.metric and await store.get_metric_def(ctx.db, body.metric) is None:
+        raise NotFoundError(f"metric definition {body.metric} not found")
+    return await store.set_primary_metric(
+        ctx.db, body.metric, project_id=body.project_id,
+        experiment_id=body.experiment_id,
+    )

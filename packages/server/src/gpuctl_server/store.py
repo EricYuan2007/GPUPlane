@@ -31,9 +31,11 @@ from gpuctl_common.models import (
     JobResources,
     JobSubmit,
     MetricDefinition,
+    MetricDefinitionUpdate,
     MetricPoint,
     Node,
     NodeSelector,
+    PrimaryMetricSelection,
     Project,
     Run,
     RunSummary,
@@ -513,17 +515,85 @@ async def metric_bounds(db: Database, run_id: str, name: str) -> dict[str, Any] 
     )
 
 
-async def list_metric_defs(db: Database) -> list[MetricDefinition]:
+def _metric_def_from_row(
+    row: Any,
+    *,
+    primary_name: str | None = None,
+    primary_scope: str | None = None,
+    primary_scope_id: str | None = None,
+    primary_inherited: bool = False,
+) -> MetricDefinition:
+    is_primary = row["name"] == primary_name if primary_name is not None else bool(row["is_primary"])
+    return MetricDefinition(
+        name=row["name"],
+        display_name=row["display_name"],
+        direction=row["direction"],
+        scope=row["scope"],
+        is_primary=is_primary,
+        unit=row["unit"],
+        created_at=row["created_at"],
+        primary_scope=primary_scope if is_primary else None,
+        primary_scope_id=primary_scope_id if is_primary else None,
+        primary_inherited=primary_inherited if is_primary else False,
+    )
+
+
+async def primary_metric_selection(
+    db: Database,
+    *,
+    project_id: str | None = None,
+    experiment_id: str | None = None,
+) -> PrimaryMetricSelection:
+    """Resolve experiment -> project -> global, preserving provenance."""
+    requested_scope = "experiment" if experiment_id else "project" if project_id else "global"
+    if experiment_id:
+        row = await db.fetchone(
+            "SELECT e.project_id, ep.metric_name FROM experiments e "
+            "LEFT JOIN experiment_primary_metrics ep ON ep.experiment_id=e.id WHERE e.id=?",
+            (experiment_id,),
+        )
+        if row:
+            project_id = row["project_id"]
+            if row["metric_name"]:
+                return PrimaryMetricSelection(
+                    metric=row["metric_name"], scope="experiment", scope_id=experiment_id
+                )
+    if project_id:
+        row = await db.fetchone(
+            "SELECT metric_name FROM project_primary_metrics WHERE project_id=?", (project_id,)
+        )
+        if row:
+            return PrimaryMetricSelection(
+                metric=row["metric_name"], scope="project", scope_id=project_id,
+                inherited=requested_scope == "experiment",
+            )
+    row = await db.fetchone(
+        "SELECT name FROM metric_definitions WHERE is_primary=1 ORDER BY name LIMIT 1"
+    )
+    return PrimaryMetricSelection(
+        metric=row["name"] if row else None,
+        scope="global" if row else None,
+        inherited=bool(row) and requested_scope != "global",
+    )
+
+
+async def list_metric_defs(
+    db: Database,
+    *,
+    project_id: str | None = None,
+    experiment_id: str | None = None,
+) -> list[MetricDefinition]:
+    selected = await primary_metric_selection(
+        db, project_id=project_id, experiment_id=experiment_id
+    )
     rows = await db.fetchall("SELECT * FROM metric_definitions ORDER BY name")
     return [
-        MetricDefinition(
-            name=r["name"],
-            display_name=r["display_name"],
-            direction=r["direction"],
-            scope=r["scope"],
-            is_primary=bool(r["is_primary"]),
-            unit=r["unit"],
-            created_at=r["created_at"],
+        _metric_def_from_row(
+            r,
+            primary_name=selected.metric,
+            primary_scope=selected.scope,
+            primary_scope_id=selected.scope_id,
+            primary_inherited=selected.inherited,
         )
         for r in rows
     ]
@@ -554,6 +624,69 @@ async def upsert_metric_def(db: Database, m: MetricDefinition) -> None:
                 m.created_at or now_ms(),
             ),
         )
+
+
+async def get_metric_def(db: Database, name: str) -> MetricDefinition | None:
+    row = await db.fetchone("SELECT * FROM metric_definitions WHERE name=?", (name,))
+    return _metric_def_from_row(row) if row else None
+
+
+async def update_metric_def_metadata(
+    db: Database, name: str, patch: MetricDefinitionUpdate
+) -> MetricDefinition | None:
+    values = patch.model_dump(exclude_unset=True, exclude_none=True, mode="json")
+    if values:
+        columns = ", ".join(f"{column}=?" for column in values)
+        await db.execute(
+            f"UPDATE metric_definitions SET {columns} WHERE name=?",
+            (*values.values(), name),
+        )
+    return await get_metric_def(db, name)
+
+
+async def set_primary_metric(
+    db: Database,
+    metric: str | None,
+    *,
+    project_id: str | None = None,
+    experiment_id: str | None = None,
+) -> PrimaryMetricSelection:
+    """Atomically set or clear one scope's primary selection."""
+    async with db.tx() as conn:
+        if experiment_id:
+            if metric is None:
+                await conn.execute(
+                    "DELETE FROM experiment_primary_metrics WHERE experiment_id=?",
+                    (experiment_id,),
+                )
+            else:
+                await conn.execute(
+                    "INSERT INTO experiment_primary_metrics(experiment_id,metric_name,created_at) "
+                    "VALUES (?,?,?) ON CONFLICT(experiment_id) DO UPDATE SET "
+                    "metric_name=excluded.metric_name, created_at=excluded.created_at",
+                    (experiment_id, metric, now_ms()),
+                )
+        elif project_id:
+            if metric is None:
+                await conn.execute(
+                    "DELETE FROM project_primary_metrics WHERE project_id=?", (project_id,)
+                )
+            else:
+                await conn.execute(
+                    "INSERT INTO project_primary_metrics(project_id,metric_name,created_at) "
+                    "VALUES (?,?,?) ON CONFLICT(project_id) DO UPDATE SET "
+                    "metric_name=excluded.metric_name, created_at=excluded.created_at",
+                    (project_id, metric, now_ms()),
+                )
+        else:
+            await conn.execute("UPDATE metric_definitions SET is_primary=0 WHERE is_primary=1")
+            if metric is not None:
+                await conn.execute(
+                    "UPDATE metric_definitions SET is_primary=1 WHERE name=?", (metric,)
+                )
+    return await primary_metric_selection(
+        db, project_id=project_id, experiment_id=experiment_id
+    )
 
 
 async def query_node_metrics(
@@ -860,15 +993,25 @@ def _eval_from_row(row: Any) -> Evaluation:
         status=row["status"], runtime_s=row["runtime_s"], created_at=row["created_at"])
 
 
-async def primary_metric_def(db: Database) -> MetricDefinition | None:
-    row = await db.fetchone(
-        "SELECT * FROM metric_definitions WHERE is_primary=1 ORDER BY name LIMIT 1")
-    if not row:
+async def primary_metric_def(
+    db: Database,
+    *,
+    project_id: str | None = None,
+    experiment_id: str | None = None,
+) -> MetricDefinition | None:
+    selected = await primary_metric_selection(
+        db, project_id=project_id, experiment_id=experiment_id
+    )
+    if not selected.metric:
         return None
-    return MetricDefinition(
-        name=row["name"], display_name=row["display_name"], direction=row["direction"],
-        scope=row["scope"], is_primary=bool(row["is_primary"]), unit=row["unit"],
-        created_at=row["created_at"])
+    row = await db.fetchone("SELECT * FROM metric_definitions WHERE name=?", (selected.metric,))
+    return _metric_def_from_row(
+        row,
+        primary_name=selected.metric,
+        primary_scope=selected.scope,
+        primary_scope_id=selected.scope_id,
+        primary_inherited=selected.inherited,
+    ) if row else None
 
 
 # ------------------------------------------------------------------ logs

@@ -42,7 +42,7 @@ def _tool_names(mcp):
 def test_get_tools_registered():
     mcp = build_mcp(_client(lambda r: httpx.Response(200, json={})))
     names = _tool_names(mcp)
-    # all 20 v0.3 tools present (11 observe + 5 semantic + 4 control)
+    # all 21 v0.3 tools present (11 observe + 5 semantic + 5 control)
     assert names == {
         "list_nodes", "get_node_status", "list_jobs", "get_job", "get_run_summary",
         "query_metrics", "tail_logs", "list_events", "list_checkpoints",
@@ -50,6 +50,7 @@ def test_get_tools_registered():
         "diagnose_run", "compare_runs", "compare_checkpoints", "get_best_checkpoint",
         "explain_failure",
         "submit_job", "cancel_job", "retry_job", "evaluate_checkpoint",
+        "set_primary_metric",
     }
 
 
@@ -325,10 +326,34 @@ def test_list_metric_definitions_forwards():
         return httpx.Response(200, json=[{"name": "eval/loss", "direction": "minimize",
                                           "is_primary": True}])
 
-    out = _call(build_mcp(_client(handler)), "list_metric_definitions")
-    assert seen["url"].endswith("/metric-definitions")
+    out = _call(
+        build_mcp(_client(handler)), "list_metric_definitions", project_id="prj_1"
+    )
+    assert seen["url"].endswith("/metric-definitions?project_id=prj_1")
     assert out == {"definitions": [{"name": "eval/loss", "direction": "minimize",
                                     "is_primary": True}]}
+
+
+def test_set_primary_metric_forwards_scoped_selection():
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "metric": "eval/acc", "scope": "experiment", "scope_id": "exp_1",
+            "inherited": False,
+        })
+
+    out = _call(
+        build_mcp(_client(handler)), "set_primary_metric",
+        metric="eval/acc", experiment_id="exp_1",
+    )
+    assert seen == {
+        "method": "PUT",
+        "body": {"metric": "eval/acc", "project_id": None, "experiment_id": "exp_1"},
+    }
+    assert out["scope"] == "experiment" and out["metric"] == "eval/acc"
 
 
 def test_server_client_supports_repeated_event_loops_and_concurrency(monkeypatch):

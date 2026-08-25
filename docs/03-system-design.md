@@ -211,6 +211,19 @@ CREATE TABLE metric_definitions (
   created_at    INTEGER NOT NULL
 );
 
+-- 指标方向/单位是全局元数据；primary 选择按 ownership hierarchy 覆盖。
+-- 解析顺序 experiment → project → global metric_definitions.is_primary。
+CREATE TABLE project_primary_metrics (
+  project_id  TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  metric_name TEXT NOT NULL REFERENCES metric_definitions(name) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL
+);
+CREATE TABLE experiment_primary_metrics (
+  experiment_id TEXT PRIMARY KEY REFERENCES experiments(id) ON DELETE CASCADE,
+  metric_name    TEXT NOT NULL REFERENCES metric_definitions(name) ON DELETE CASCADE,
+  created_at     INTEGER NOT NULL
+);
+
 -- 训练/评估指标：双表法 (raw + rollup)
 CREATE TABLE metrics_raw (
   run_id TEXT NOT NULL REFERENCES runs(id),
@@ -493,7 +506,7 @@ NodeMonitor ──WS──┘        │
 
 - 写入收口在 server 单进程（SQLite 单写者）；
 - 查询接口按时间窗自动选择 raw 或 rollup（`?window=1h` → raw；`7d` → 1m rollup），对调用方透明；
-- `metric_definitions` 是 Agent 理解指标的关键：`direction` 驱动 `get_best_checkpoint`/`compare` 的排序逻辑。
+- `metric_definitions` 是 Agent 理解指标的关键：`direction` 驱动 `get_best_checkpoint`/`compare` 的排序逻辑；primary 使用 experiment → project → global 继承。跨实验比较只使用共同 project 选择，跨 project 比较只使用 global 默认或显式 `metric`，避免用不同指标静默排名。
 
 ---
 
@@ -533,7 +546,7 @@ NodeMonitor ──WS──┘        │
 | Logs | `GET /jobs/{id}/logs?stream=&tail=` `GET /jobs/{id}/logs/stream`（SSE） |
 | Projects/Experiments | 标准 CRUD |
 | Runs | `GET /runs` `GET /runs/{id}` `GET /runs/{id}/summary` `GET /runs/{id}/metrics?names=&window=&step_range=` |
-| Metrics | `POST /runs/{id}/metrics:batch`（SDK 用） `GET/POST /metric-definitions` |
+| Metrics | `POST /runs/{id}/metrics:batch`（SDK 用） `GET/PUT/PATCH /metric-definitions` `PUT /primary-metric`（global/project/experiment） |
 | Events | `GET /events?run_id=&type=&severity=` `GET /events/stream`（SSE，供 UI/Agent 长轮询替代） |
 | Checkpoints | `GET /runs/{id}/checkpoints` `GET /checkpoints/{id}` |
 | Evaluations | `POST /checkpoints/{id}/evaluations`（创建 EVALUATE job） `GET /checkpoints/{id}/evaluations` |

@@ -11,7 +11,7 @@ server).
 | category | tools |
 |----------|-------|
 | observe (read) | `list_nodes` `get_node_status` `list_jobs` `get_job` `get_run_summary` `query_metrics` `tail_logs` `list_events` `list_checkpoints` `list_evaluations` `list_metric_definitions` |
-| control (write) | `submit_job` `cancel_job` `retry_job` `evaluate_checkpoint` |
+| control (write) | `submit_job` `cancel_job` `retry_job` `evaluate_checkpoint` `set_primary_metric` |
 | semantic (read) | `diagnose_run` `compare_runs` `compare_checkpoints` `get_best_checkpoint` `explain_failure` |
 
 The streamable-HTTP endpoint requires the same Bearer token that the adapter

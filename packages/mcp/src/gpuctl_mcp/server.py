@@ -149,12 +149,19 @@ def build_mcp(
                                                              checkpoint_id=checkpoint_id)}
 
     @mcp.tool
-    async def list_metric_definitions() -> dict:
+    async def list_metric_definitions(
+        project_id: Annotated[str | None, "resolve the effective primary for this project"] = None,
+        experiment_id: Annotated[
+            str | None, "resolve the effective primary for this experiment"
+        ] = None,
+    ) -> dict:
         """Registered metrics: name, direction (minimize/maximize), and which is
         is_primary (the one compare_runs / get_best_checkpoint / diagnose_run
         rank by). Call this first to confirm the primary metric before relying on
         best/winner verdicts. Read scope."""
-        return {"definitions": await client.list_metric_definitions()}
+        return {"definitions": await client.list_metric_definitions(
+            project_id=project_id, experiment_id=experiment_id
+        )}
 
     # ============================================================ semantic (read)
 
@@ -221,6 +228,20 @@ def build_mcp(
     # Long-running ops return an application-layer TaskHandle (design §11.2):
     # submit/evaluate/cancel never block tools/call; the agent polls get_job /
     # get_run_summary. taskId == job_id — state lives in the server's SQLite.
+
+    @mcp.tool
+    async def set_primary_metric(
+        metric: Annotated[str | None, "metric name; None clears this scope's override"],
+        project_id: Annotated[str | None, "project scope (omit for global)"] = None,
+        experiment_id: Annotated[str | None, "experiment scope (omit for global)"] = None,
+    ) -> dict:
+        """Set the global, project, or experiment primary metric. Experiment
+        overrides project, which overrides global. Pass metric=None to clear a
+        scoped override and restore inheritance. Requires a write-scope token."""
+        require_write()
+        return await client.set_primary_metric(
+            metric, project_id=project_id, experiment_id=experiment_id
+        )
 
     @mcp.tool
     async def submit_job(

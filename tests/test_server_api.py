@@ -1154,6 +1154,164 @@ def test_metric_def_single_primary_enforced(client):
     assert len(primaries) == 1 and primaries[0]["name"] == "b"
 
 
+def test_primary_metric_scope_inheritance_and_clear(client):
+    """Experiment overrides project, project overrides global; clearing restores
+    inheritance without mutating global metric metadata."""
+    client.put("/api/v1/metric-definitions/loss", headers=WRITE,
+               json={"name": "loss", "direction": "minimize", "is_primary": True})
+    client.put("/api/v1/metric-definitions/acc", headers=WRITE,
+               json={"name": "acc", "direction": "maximize", "is_primary": False})
+    project = client.post("/api/v1/projects", headers=WRITE, json={"name": "scope-p"}).json()
+    experiment = client.post(
+        "/api/v1/experiments", headers=WRITE,
+        json={"project_id": project["id"], "name": "scope-e"},
+    ).json()
+
+    selected = client.put(
+        "/api/v1/primary-metric", headers=WRITE,
+        json={"metric": "acc", "project_id": project["id"]},
+    ).json()
+    assert selected == {
+        "metric": "acc", "scope": "project", "scope_id": project["id"],
+        "inherited": False,
+    }
+    defs = client.get(
+        f"/api/v1/metric-definitions?experiment_id={experiment['id']}", headers=WRITE
+    ).json()
+    primary = next(d for d in defs if d["is_primary"])
+    assert primary["name"] == "acc"
+    assert primary["primary_scope"] == "project"
+    assert primary["primary_scope_id"] == project["id"]
+    assert primary["primary_inherited"] is True
+
+    # Metadata edits must not accidentally promote the scoped primary globally.
+    patched = client.patch(
+        "/api/v1/metric-definitions/acc", headers=WRITE,
+        json={"display_name": "Accuracy"},
+    ).json()
+    assert patched["display_name"] == "Accuracy"
+    global_primary = next(
+        d for d in client.get("/api/v1/metric-definitions", headers=WRITE).json()
+        if d["is_primary"]
+    )
+    assert global_primary["name"] == "loss"
+
+    client.put(
+        "/api/v1/primary-metric", headers=WRITE,
+        json={"metric": "loss", "experiment_id": experiment["id"]},
+    )
+    defs = client.get(
+        f"/api/v1/metric-definitions?experiment_id={experiment['id']}", headers=WRITE
+    ).json()
+    primary = next(d for d in defs if d["is_primary"])
+    assert primary["name"] == "loss" and primary["primary_scope"] == "experiment"
+    assert primary["primary_inherited"] is False
+
+    cleared = client.put(
+        "/api/v1/primary-metric", headers=WRITE,
+        json={"metric": None, "experiment_id": experiment["id"]},
+    ).json()
+    assert cleared["metric"] == "acc" and cleared["scope"] == "project"
+    assert cleared["inherited"] is True
+
+    assert client.put(
+        "/api/v1/primary-metric", headers=WRITE,
+        json={"metric": "unknown", "project_id": project["id"]},
+    ).status_code == 404
+    assert client.get(
+        f"/api/v1/metric-definitions?project_id={project['id']}"
+        f"&experiment_id={experiment['id']}", headers=WRITE,
+    ).status_code == 422
+
+    # Scope rows cannot outlive their owners.
+    assert client.delete(
+        f"/api/v1/experiments/{experiment['id']}", headers=WRITE
+    ).status_code == 200
+    assert client.delete(f"/api/v1/projects/{project['id']}", headers=WRITE).status_code == 200
+
+    import asyncio
+
+    async def assert_cascade():
+        assert await _ctx(client).db.fetchone(
+            "SELECT project_id FROM project_primary_metrics WHERE project_id=?",
+            (project["id"],),
+        ) is None
+
+    asyncio.run(assert_cascade())
+
+
+def test_semantics_use_most_specific_common_primary_scope(client):
+    """One run uses experiment scope; cross-experiment uses common project;
+    cross-project falls back to the globally comparable default."""
+    client.put("/api/v1/metric-definitions/loss", headers=WRITE,
+               json={"name": "loss", "direction": "minimize", "is_primary": True})
+    client.put("/api/v1/metric-definitions/acc", headers=WRITE,
+               json={"name": "acc", "direction": "maximize", "is_primary": False})
+
+    def make_run(name, project, experiment, acc, loss):
+        run = client.post(
+            "/api/v1/runs", headers=SDK,
+            json={"name": name, "project": project, "experiment": experiment},
+        ).json()
+        points = [
+            {"name": "acc", "ts": 1000, "value": acc, "step": 1},
+            {"name": "loss", "ts": 1001, "value": loss, "step": 1},
+        ]
+        client.post(
+            f"/api/v1/runs/{run['id']}/metrics:batch", headers=SDK,
+            json={"run_id": run["id"], "seq": 1, "points": points},
+        )
+        return client.get(f"/api/v1/runs/{run['id']}", headers=WRITE).json()
+
+    a1 = make_run("a1", "scope-a", "e1", 0.70, 0.20)
+    a2 = make_run("a2", "scope-a", "e2", 0.90, 0.80)
+    a1b = make_run("a1b", "scope-a", "e1", 0.10, 0.10)
+    b1 = make_run("b1", "scope-b", "e3", 0.99, 0.05)
+
+    client.put("/api/v1/primary-metric", headers=WRITE,
+               json={"metric": "acc", "project_id": a1["project_id"]})
+    client.put("/api/v1/primary-metric", headers=WRITE,
+               json={"metric": "loss", "experiment_id": a1["experiment_id"]})
+    client.put("/api/v1/primary-metric", headers=WRITE,
+               json={"metric": "acc", "project_id": b1["project_id"]})
+
+    assert client.get(
+        f"/api/v1/runs/{a1['id']}/diagnosis", headers=WRITE
+    ).json()["primary_metric"] == "loss"
+    assert client.get(
+        f"/api/v1/runs/{a2['id']}/diagnosis", headers=WRITE
+    ).json()["primary_metric"] == "acc"
+
+    same_experiment = client.get(
+        f"/api/v1/runs/compare?ids={a1['id']},{a1b['id']}", headers=WRITE
+    ).json()
+    assert same_experiment["metric"] == "loss"
+    assert same_experiment["best_run_id"] == a1b["id"]
+    for run in (a1, a1b):
+        client.post(
+            f"/api/v1/runs/{run['id']}/checkpoints", headers=SDK,
+            json={"path": f"/tmp/{run['id']}-1", "step": 1},
+        )
+    recommendation = client.get(
+        f"/api/v1/checkpoints:recommend?experiment_id={a1['experiment_id']}",
+        headers=WRITE,
+    ).json()
+    assert recommendation["metric"] == "loss"
+    assert recommendation["run_id"] == a1b["id"]
+
+    same_project = client.get(
+        f"/api/v1/runs/compare?ids={a1['id']},{a2['id']}", headers=WRITE
+    ).json()
+    assert same_project["metric"] == "acc"
+    assert same_project["best_run_id"] == a2["id"]
+
+    cross_project = client.get(
+        f"/api/v1/runs/compare?ids={a2['id']},{b1['id']}", headers=WRITE
+    ).json()
+    assert cross_project["metric"] == "loss"
+    assert cross_project["best_run_id"] == b1["id"]
+
+
 def test_get_job_returns_run_id(client):
     """Regression: Job had no run_id, so an agent with a job id (from submit_job's
     TaskHandle) could not reach the run without a separate list. get_job now joins
@@ -1242,6 +1400,45 @@ def test_metric_primary_is_atomic_under_concurrency(tmp_path):
             )
             defs = await store.list_metric_defs(db)
             assert len([m for m in defs if m.is_primary]) == 1
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_primary_scope_schema_migrates_without_changing_global_default(tmp_path):
+    import asyncio
+    import sqlite3
+
+    from gpuctl_server import store
+    from gpuctl_server.db import Database
+
+    path = tmp_path / "v3.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE metric_definitions (name TEXT PRIMARY KEY, display_name TEXT DEFAULT '', "
+        "direction TEXT, scope TEXT DEFAULT 'train', is_primary INTEGER NOT NULL DEFAULT 0, "
+        "unit TEXT DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0)"
+    )
+    conn.execute(
+        "INSERT INTO metric_definitions(name,direction,scope,is_primary,created_at) "
+        "VALUES ('legacy/acc','maximize','eval',1,123)"
+    )
+    conn.commit()
+    conn.close()
+
+    async def run():
+        db = Database(path)
+        await db.connect()
+        try:
+            selected = await store.primary_metric_selection(db)
+            assert selected.metric == "legacy/acc" and selected.scope == "global"
+            versions = await db.fetchall("SELECT version FROM schema_migrations ORDER BY version")
+            assert [row["version"] for row in versions] == [1, 2, 3, 4]
+            assert await db.fetchone(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name='project_primary_metrics'"
+            ) == {"name": "project_primary_metrics"}
         finally:
             await db.close()
 

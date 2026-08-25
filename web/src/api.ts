@@ -155,6 +155,8 @@ export interface Experiment {
 export interface MetricDefinition {
   name: string; display_name: string; direction: "minimize" | "maximize";
   scope: string; is_primary: boolean; unit: string; created_at: number;
+  primary_scope: "global" | "project" | "experiment" | null;
+  primary_scope_id: string | null; primary_inherited: boolean;
 }
 export interface Evaluation {
   id: string; checkpoint_id: string; job_id: string | null; run_id: string | null;

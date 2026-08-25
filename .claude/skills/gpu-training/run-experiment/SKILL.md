@@ -13,6 +13,8 @@ allowed-tools:
   - mcp__gpuctl__get_job
   - mcp__gpuctl__get_run_summary
   - mcp__gpuctl__list_events
+  - mcp__gpuctl__list_metric_definitions
+  - mcp__gpuctl__set_primary_metric
 ---
 
 # run-experiment
@@ -44,8 +46,9 @@ with a task handle — training runs for minutes to hours; do not wait inline.
 - The training script **must** log metrics via the GPUPlane SDK or TensorBoard
   so the control plane can see `train/loss`, `eval/loss`, … Without metrics,
   monitoring/anomaly tools have nothing to read.
-- Register a **primary metric** (`is_primary`) before relying on
-  recommendations — `get_best_checkpoint` ranks by it. Convention: `eval/loss`
+- Register a **primary metric** with `set_primary_metric` before relying on
+  recommendations — `get_best_checkpoint` ranks by the experiment selection,
+  then project selection, then global default. Convention: `eval/loss`
   (minimize) or `eval/accuracy` (maximize).
 - Never `submit_job` with `command=["python","-i"]` or anything interactive —
   the agent runs headless; an interactive process hangs forever and wastes the

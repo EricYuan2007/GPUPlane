@@ -21,9 +21,13 @@ function bestOf(run: Run, metric: string): { value: number; step: number | null 
 export function ExperimentDetail() {
   const { id = "" } = useParams<{ id: string }>();
   const nav = useNavigate();
+  const [primaryTick, setPrimaryTick] = useState(0);
   const exp = usePoll(() => api.get<Experiment>(`/experiments/${id}`), 15000, [id]);
   const runs = usePoll(() => api.get<Run[]>(`/experiments/${id}/runs`), 10000, [id]) ?? [];
-  const defs = usePoll(() => api.get<MetricDefinition[]>("/metric-definitions"), 30000, []) ?? [];
+  const defs = usePoll(
+    () => api.get<MetricDefinition[]>(`/metric-definitions?experiment_id=${id}`),
+    30000, [id, primaryTick],
+  ) ?? [];
 
   const metricNames = useMemo(() => {
     const names = new Set<string>();
@@ -31,7 +35,8 @@ export function ExperimentDetail() {
     return [...names].sort();
   }, [runs]);
 
-  const primary = defs.find((d) => d.is_primary)?.name;
+  const primaryDef = defs.find((d) => d.is_primary);
+  const primary = primaryDef?.name;
   const [metric, setMetric] = useState("");
   const effectiveMetric = metric || (primary && metricNames.includes(primary) ? primary : metricNames[0] ?? "");
   const direction = defs.find((d) => d.name === effectiveMetric)?.direction ?? "minimize";
@@ -141,6 +146,26 @@ export function ExperimentDetail() {
           <span className="text-xs text-(--color-tertiary)">
             {direction === "maximize" ? "higher is better" : "lower is better"} · table sorted by best {effectiveMetric || "-"}
           </span>
+          {effectiveMetric && (effectiveMetric !== primary || primaryDef?.primary_inherited) && (
+            <Button variant="ghost" onClick={async () => {
+              await api.put("/primary-metric", {
+                metric: effectiveMetric, project_id: null, experiment_id: id,
+              });
+              setPrimaryTick((tick) => tick + 1);
+            }}>
+              set experiment primary
+            </Button>
+          )}
+          {primaryDef?.primary_scope === "experiment" && (
+            <Button variant="ghost" onClick={async () => {
+              await api.put("/primary-metric", {
+                metric: null, project_id: null, experiment_id: id,
+              });
+              setPrimaryTick((tick) => tick + 1);
+            }}>
+              inherit project/global
+            </Button>
+          )}
         </>}>
         {overlay.length > 0 && effectiveMetric
           ? <MultiMetricChart series={overlay} />

@@ -45,8 +45,10 @@ conventions below.
 - Training scripts **must** log metrics via the GPUPlane SDK or TensorBoard.
   Without metrics, `diagnose_run` / anomaly detection / recommendation have
   nothing to read. Metric names are namespaced (`train/loss`, `eval/loss`).
-- **One primary metric** (`is_primary`) drives every "best" decision. Default
-  `eval/loss` (minimize) or `eval/accuracy` (maximize). Don't multi-objective.
+- **One primary metric** drives every "best" decision. It resolves through
+  experiment → project → global inheritance; cross-scope comparisons use only
+  their common scope or an explicit metric. Default `eval/loss` (minimize) or
+  `eval/accuracy` (maximize). Don't multi-objective.
 
 ### Jobs
 

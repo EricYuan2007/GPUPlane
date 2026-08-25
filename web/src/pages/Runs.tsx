@@ -39,7 +39,12 @@ export function Runs() {
   const runsR = usePollResult(() => api.get<Run[]>(runsQ), 5000, [runsQ]);
   const projects = usePoll(() => api.get<Project[]>("/projects"), 30000) ?? [];
   const experiments = usePoll(() => api.get<Experiment[]>("/experiments"), 30000) ?? [];
-  const defs = usePoll(() => api.get<MetricDefinition[]>("/metric-definitions"), 30000) ?? [];
+  const defsPath = experiment
+    ? `/metric-definitions?experiment_id=${experiment}`
+    : project ? `/metric-definitions?project_id=${project}` : "/metric-definitions";
+  const defs = usePoll(
+    () => api.get<MetricDefinition[]>(defsPath), 30000, [defsPath],
+  ) ?? [];
   const primary = defs.find((d) => d.is_primary)?.name ?? null;
 
   const projName = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);

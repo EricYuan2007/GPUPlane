@@ -237,6 +237,37 @@ class MetricDefinition(BaseModel):
     is_primary: bool = False
     unit: str = ""
     created_at: int = 0
+    # Effective primary-selection provenance for scoped list responses. Metric
+    # metadata remains global; only the primary choice is scoped.
+    primary_scope: str | None = None       # global | project | experiment
+    primary_scope_id: str | None = None
+    primary_inherited: bool = False
+
+
+class MetricDefinitionUpdate(BaseModel):
+    """Metadata-only patch; primary selection has its own scoped endpoint."""
+
+    display_name: str | None = None
+    direction: MetricDirection | None = None
+    scope: MetricScope | None = None
+    unit: str | None = None
+
+
+class PrimaryMetricRequest(BaseModel):
+    """Set/clear a primary choice. No ids means the global default."""
+
+    metric: str | None = None
+    project_id: str | None = None
+    experiment_id: str | None = None
+
+
+class PrimaryMetricSelection(BaseModel):
+    """Resolved effective primary metric and the scope that supplied it."""
+
+    metric: str | None = None
+    scope: str | None = None
+    scope_id: str | None = None
+    inherited: bool = False
 
 
 class Event(BaseModel):

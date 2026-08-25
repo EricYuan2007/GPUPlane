@@ -25,7 +25,20 @@ export function Compare() {
     return () => { alive = false; };
   }, [ids]);
 
-  const defs = usePoll(() => api.get<MetricDefinition[]>("/metric-definitions"), 30000) ?? [];
+  const defsPath = useMemo(() => {
+    if (!runs.length) return "/metric-definitions";
+    const projectId = runs[0].project_id;
+    const experimentId = runs[0].experiment_id;
+    const sameProject = projectId != null && runs.every((r) => r.project_id === projectId);
+    const sameExperiment = sameProject && experimentId != null
+      && runs.every((r) => r.experiment_id === experimentId);
+    if (sameExperiment) return `/metric-definitions?experiment_id=${experimentId}`;
+    if (sameProject) return `/metric-definitions?project_id=${projectId}`;
+    return "/metric-definitions";
+  }, [runs]);
+  const defs = usePoll(
+    () => api.get<MetricDefinition[]>(defsPath), 30000, [defsPath],
+  ) ?? [];
   const primary = defs.find((d) => d.is_primary)?.name;
 
   const metricNames = useMemo(() => {

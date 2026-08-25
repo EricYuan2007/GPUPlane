@@ -9,6 +9,7 @@ metadata:
 allowed-tools:
   - mcp__gpuctl__list_jobs
   - mcp__gpuctl__list_metric_definitions
+  - mcp__gpuctl__set_primary_metric
   - mcp__gpuctl__compare_runs
   - mcp__gpuctl__compare_checkpoints
   - mcp__gpuctl__get_best_checkpoint
@@ -21,10 +22,11 @@ allowed-tools:
 # analyze-results
 
 Pick the best run / checkpoint from a batch of experiments. The control plane
-already knows the **primary metric** (the one marked `is_primary` on the
-Experiments page) and its direction — `compare_*` and `get_best_checkpoint`
-rank by it. If no primary metric is set, stop and tell the user to set one
-first (otherwise "best" is undefined).
+already resolves the **primary metric** through experiment → project → global
+inheritance and knows its direction — `compare_*` and `get_best_checkpoint`
+rank by it. Call `list_metric_definitions` with the relevant scope to confirm
+the effective choice. If none is set, use `set_primary_metric` after agreeing
+on the decision scalar (otherwise "best" is undefined).
 
 ## Workflow
 

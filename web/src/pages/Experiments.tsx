@@ -45,20 +45,54 @@ function NewExperimentForm({ projectId, onCreated }: { projectId: string; onCrea
   );
 }
 
-/** direction / is_primary editor backed by PUT /metric-definitions/{name}. */
-function MetricDefTable({ defs, onSaved }: { defs: MetricDefinition[]; onSaved: () => void }) {
+/** Metric metadata editor plus independently scoped primary selection. */
+function MetricDefTable({ defs, projectId, onSaved }: {
+  defs: MetricDefinition[]; projectId: string; onSaved: () => void;
+}) {
   const [busy, setBusy] = useState("");
-  const save = async (d: MetricDefinition, patch: Partial<MetricDefinition>) => {
+  const saveMetadata = async (d: MetricDefinition, patch: Partial<MetricDefinition>) => {
     setBusy(d.name);
     try {
-      await api.put(`/metric-definitions/${encodeURIComponent(d.name)}`, { ...d, ...patch, name: d.name });
+      await api.patch(`/metric-definitions/${encodeURIComponent(d.name)}`, patch);
+      onSaved();
+    } finally {
+      setBusy("");
+    }
+  };
+  const selectPrimary = async (d: MetricDefinition) => {
+    setBusy(d.name);
+    try {
+      await api.put("/primary-metric", {
+        metric: d.name, project_id: projectId || null, experiment_id: null,
+      });
+      onSaved();
+    } finally {
+      setBusy("");
+    }
+  };
+  const scopedPrimary = defs.find((d) => d.is_primary);
+  const clearProjectOverride = async () => {
+    if (!projectId) return;
+    setBusy("__clear__");
+    try {
+      await api.put("/primary-metric", {
+        metric: null, project_id: projectId, experiment_id: null,
+      });
       onSaved();
     } finally {
       setBusy("");
     }
   };
   return (
-    <table className="w-full text-xs">
+    <>
+      {projectId && scopedPrimary && !scopedPrimary.primary_inherited && (
+        <div className="mb-2 text-right">
+          <Button variant="ghost" onClick={clearProjectOverride} disabled={busy !== ""}>
+            use inherited global default
+          </Button>
+        </div>
+      )}
+      <table className="w-full text-xs">
       <thead className="text-(--color-tertiary) uppercase">
         <tr>
           <th className="py-1 text-left">metric</th><th className="text-left">display</th>
@@ -74,7 +108,9 @@ function MetricDefTable({ defs, onSaved }: { defs: MetricDefinition[]; onSaved: 
               <select
                 value={d.direction}
                 disabled={busy === d.name}
-                onChange={(e) => save(d, { direction: e.target.value as MetricDefinition["direction"] })}
+                onChange={(e) => saveMetadata(
+                  d, { direction: e.target.value as MetricDefinition["direction"] },
+                )}
                 className={SELECT}
               >
                 <option value="minimize">minimize ↓</option>
@@ -85,14 +121,17 @@ function MetricDefTable({ defs, onSaved }: { defs: MetricDefinition[]; onSaved: 
               <input
                 type="radio" name="primary-metric" checked={d.is_primary}
                 disabled={busy === d.name || d.is_primary}
-                onChange={() => save(d, { is_primary: true })}
-                title="primary metric drives checkpoint recommendation"
+                onChange={() => selectPrimary(d)}
+                title={d.primary_inherited
+                  ? `inherited from ${d.primary_scope}`
+                  : "primary metric drives checkpoint recommendation"}
               />
             </td>
           </tr>
         ))}
       </tbody>
-    </table>
+      </table>
+    </>
   );
 }
 
@@ -104,7 +143,10 @@ export function Experiments() {
   const experiments = usePoll(
     () => api.get<Experiment[]>("/experiments" + (selected ? `?project_id=${selected}` : "")),
     10000, [tick, selected]) ?? [];
-  const defs = usePoll(() => api.get<MetricDefinition[]>("/metric-definitions"), 30000, [tick]) ?? [];
+  const defsPath = "/metric-definitions" + (selected ? `?project_id=${selected}` : "");
+  const defs = usePoll(
+    () => api.get<MetricDefinition[]>(defsPath), 30000, [tick, defsPath],
+  ) ?? [];
 
   return (
     <div className="flex flex-col gap-4">
@@ -159,9 +201,9 @@ export function Experiments() {
         </CardSection>
       </div>
 
-      <CardSection title="metric definitions"
-        extra={<span className="text-xs normal-case text-(--color-tertiary)">direction + primary drive checkpoint recommendation</span>}>
-        <MetricDefTable defs={defs} onSaved={refresh} />
+      <CardSection title={`metric definitions · ${selected ? "project" : "global default"}`}
+        extra={<span className="text-xs normal-case text-(--color-tertiary)">experiment overrides project, project overrides global</span>}>
+        <MetricDefTable defs={defs} projectId={selected} onSaved={refresh} />
         {!defs.length && <Empty>no metrics reported yet — definitions appear once runs log metrics</Empty>}
       </CardSection>
     </div>

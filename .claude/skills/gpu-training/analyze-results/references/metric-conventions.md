@@ -1,9 +1,16 @@
 # Primary metric conventions
 
 `get_best_checkpoint`, `compare_runs`, and `compare_checkpoints` rank by the
-**primary metric** — the one with `is_primary=True` in `metric_definitions`.
-Set it once per project (via the Experiments page or
-`PUT /api/v1/metric-definitions/{name}`).
+**primary metric** — one scalar resolved through experiment → project → global
+inheritance. Set it through the Experiments UI, MCP `set_primary_metric`, or
+`PUT /api/v1/primary-metric`. `list_metric_definitions(project_id=…)` or
+`list_metric_definitions(experiment_id=…)` returns the effective choice and its provenance.
+
+For comparisons, GPUPlane uses only the most-specific scope common to every
+run: same experiment → experiment selection; different experiments in one
+project → project selection; different projects → global default. Pass an
+explicit `metric` when a cross-project comparison should intentionally use a
+different common scalar.
 
 ## Choosing the primary
 

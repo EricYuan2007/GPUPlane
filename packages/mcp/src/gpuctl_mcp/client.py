@@ -61,6 +61,9 @@ class ServerClient:
     async def _post(self, path: str, body: dict | None = None) -> Any:
         return await self._req("POST", path, json=body)
 
+    async def _put(self, path: str, body: dict | None = None) -> Any:
+        return await self._req("PUT", path, json=body)
+
     async def _req(self, method: str, path: str, **kwargs: Any) -> Any:
         async with httpx.AsyncClient(
             base_url=self._server_url,
@@ -142,9 +145,22 @@ class ServerClient:
     async def list_checkpoints(self, run_id: str) -> list[dict]:
         return await self._get(f"/runs/{run_id}/checkpoints")
 
-    async def list_metric_definitions(self) -> list[dict]:
-        """Registered metrics (name, direction, is_primary). Read scope."""
-        return await self._get("/metric-definitions")
+    async def list_metric_definitions(
+        self, project_id: str | None = None, experiment_id: str | None = None
+    ) -> list[dict]:
+        """Registered metrics with the effective primary for an optional scope."""
+        return await self._get(
+            "/metric-definitions", project_id=project_id, experiment_id=experiment_id
+        )
+
+    async def set_primary_metric(
+        self, metric: str | None, *, project_id: str | None = None,
+        experiment_id: str | None = None,
+    ) -> dict:
+        return await self._put(
+            "/primary-metric",
+            {"metric": metric, "project_id": project_id, "experiment_id": experiment_id},
+        )
 
     async def list_evaluations(self, run_id: str | None = None,
                                checkpoint_id: str | None = None) -> list[dict]:

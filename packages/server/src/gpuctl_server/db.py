@@ -132,6 +132,20 @@ CREATE TABLE IF NOT EXISTS metric_definitions (
   created_at INTEGER NOT NULL DEFAULT 0
 );
 
+-- Metric metadata is global, while the primary choice follows the ownership
+-- hierarchy experiment -> project -> global. Separate tables give SQLite real
+-- foreign keys and exactly one override per scope without polymorphic ids.
+CREATE TABLE IF NOT EXISTS project_primary_metrics (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  metric_name TEXT NOT NULL REFERENCES metric_definitions(name) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS experiment_primary_metrics (
+  experiment_id TEXT PRIMARY KEY REFERENCES experiments(id) ON DELETE CASCADE,
+  metric_name TEXT NOT NULL REFERENCES metric_definitions(name) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS metrics_raw (
   run_id TEXT NOT NULL,
   ts INTEGER NOT NULL,
@@ -275,6 +289,10 @@ class Database:
         await self._c().execute(
             "INSERT OR IGNORE INTO schema_migrations(version,applied_at) "
             "VALUES (3, CAST(strftime('%s','now') AS INTEGER)*1000)"
+        )
+        await self._c().execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) "
+            "VALUES (4, CAST(strftime('%s','now') AS INTEGER)*1000)"
         )
 
     async def close(self) -> None:
