@@ -130,6 +130,10 @@ Read-only tokens (read scope) disable control tools with a clear message.
 - When user-facing behavior changes (CLI, MCP tools, REST API, deployment steps,
   skill usage, core concepts), update the matching page under
   `docs-site/src/content/docs/` in the same commit.
+- Illustrations: theme-aware inline-SVG components live in `docs-site/src/components/`
+  (embed from `.mdx` pages); Web UI screenshots live in `docs-site/public/screenshots/`
+  (regenerate by seeding a demo DB and driving the UI with Playwright — do not commit
+  real tokens or real run data into screenshots).
 - Local check: `cd docs-site && pnpm install && pnpm build && pnpm preview`.
 
 ## When unsure

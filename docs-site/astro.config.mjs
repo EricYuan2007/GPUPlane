@@ -25,6 +25,7 @@ export default defineConfig({
 				{ label: '快速开始', link: '/quickstart/' },
 				{ label: '指南', items: [{ autogenerate: { directory: 'guides' } }] },
 				{ label: 'MCP 参考', items: [{ autogenerate: { directory: 'mcp' } }] },
+				{ label: '参考', items: [{ autogenerate: { directory: 'reference' } }] },
 				{ label: '设计文档', items: [{ autogenerate: { directory: 'archive' } }] },
 			],
 		}),

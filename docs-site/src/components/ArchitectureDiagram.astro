@@ -1,0 +1,172 @@
+---
+// 系统架构图：训练侧 → agent → server → 客户端。inline SVG，跟随站点的亮/暗主题。
+---
+
+<figure class="dg-wrap">
+	<svg viewBox="0 0 824 340" role="img" aria-label="GPUPlane 系统架构图" class="dg">
+		<defs>
+			<marker id="arch-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+				<path d="M 0 1.5 L 9 5 L 0 8.5 z" class="dg-arrowhead" />
+			</marker>
+			<marker id="arch-a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+				<path d="M 0 1.5 L 9 5 L 0 8.5 z" class="dg-arrowhead-accent" />
+			</marker>
+		</defs>
+
+		<!-- column captions -->
+		<text x="86" y="18" class="dg-cap">训练侧（你的代码）</text>
+		<text x="294" y="18" class="dg-cap">执行侧</text>
+		<text x="526" y="18" class="dg-cap">控制面</text>
+		<text x="740" y="18" class="dg-cap">客户端</text>
+
+		<!-- A: training side -->
+		<g>
+			<rect x="20" y="118" width="132" height="60" rx="8" class="dg-box" />
+			<text x="86" y="145" class="dg-title">训练脚本</text>
+			<text x="86" y="163" class="dg-sub">train.py · 你的代码</text>
+		</g>
+		<g>
+			<rect x="20" y="206" width="132" height="48" rx="8" class="dg-box" />
+			<text x="86" y="226" class="dg-title">TensorBoard</text>
+			<text x="86" y="242" class="dg-sub">事件文件目录</text>
+		</g>
+		<g>
+			<rect x="20" y="276" width="132" height="48" rx="8" class="dg-box" />
+			<text x="86" y="296" class="dg-title">checkpoint 目录</text>
+			<text x="86" y="312" class="dg-sub">（可选 watch）</text>
+		</g>
+
+		<!-- B: agent -->
+		<g>
+			<rect x="216" y="132" width="156" height="152" rx="8" class="dg-box" />
+			<text x="294" y="166" class="dg-title">gpuctl-agent</text>
+			<text x="294" y="184" class="dg-sub">GPU 主机 · 裸进程</text>
+			<text x="294" y="216" class="dg-sub">Runner · TBAdapter</text>
+			<text x="294" y="234" class="dg-sub">CkptWatcher · NVML</text>
+			<text x="294" y="266" class="dg-sub2">心跳 + 出站 WS 连接</text>
+		</g>
+
+		<!-- C: server -->
+		<g>
+			<rect x="436" y="52" width="180" height="160" rx="8" class="dg-box dg-box-accent" />
+			<text x="526" y="86" class="dg-title">gpuctl-server</text>
+			<text x="526" y="104" class="dg-sub">控制面 · 单机即可</text>
+			<text x="526" y="132" class="dg-sub">FastAPI · Scheduler</text>
+			<text x="526" y="150" class="dg-sub">EventDetector · Rollup</text>
+			<text x="526" y="176" class="dg-sub2">SQLite（WAL）单文件存储</text>
+		</g>
+
+		<!-- D: clients -->
+		<g>
+			<rect x="676" y="36" width="128" height="44" rx="8" class="dg-box" />
+			<text x="740" y="55" class="dg-title">Web UI</text>
+			<text x="740" y="71" class="dg-sub">:8600 · 浏览器</text>
+		</g>
+		<g>
+			<rect x="676" y="98" width="128" height="44" rx="8" class="dg-box" />
+			<text x="740" y="117" class="dg-title">gpuctl CLI</text>
+			<text x="740" y="133" class="dg-sub">运维 · 脚本</text>
+		</g>
+		<g>
+			<rect x="676" y="160" width="128" height="44" rx="8" class="dg-box" />
+			<text x="740" y="179" class="dg-title">gpuctl-mcp</text>
+			<text x="740" y="195" class="dg-sub">独立适配器进程</text>
+		</g>
+		<g>
+			<rect x="676" y="222" width="128" height="44" rx="8" class="dg-box dg-box-accent" />
+			<text x="740" y="241" class="dg-title">Claude Code</text>
+			<text x="740" y="257" class="dg-sub">任意 MCP 客户端</text>
+		</g>
+
+		<!-- arrows: training side -> agent -->
+		<line x1="152" y1="148" x2="212" y2="166" class="dg-line" marker-end="url(#arch-a)" />
+		<text x="182" y="152" class="dg-label">stdout·日志</text>
+		<line x1="152" y1="230" x2="212" y2="224" class="dg-line" marker-end="url(#arch-a)" />
+		<text x="182" y="216" class="dg-label">tail 指标</text>
+		<line x1="152" y1="300" x2="212" y2="262" class="dg-line" marker-end="url(#arch-a)" />
+		<text x="182" y="292" class="dg-label">ckpt 监听</text>
+
+		<!-- agent -> server -->
+		<line x1="372" y1="190" x2="432" y2="164" class="dg-line" marker-end="url(#arch-a)" />
+		<text x="402" y="158" class="dg-label">WS 出站</text>
+
+		<!-- clients -> server (REST) -->
+		<line x1="676" y1="58" x2="620" y2="82" class="dg-line" marker-end="url(#arch-a)" />
+		<line x1="676" y1="120" x2="620" y2="118" class="dg-line" marker-end="url(#arch-a)" />
+		<line x1="676" y1="182" x2="620" y2="154" class="dg-line" marker-end="url(#arch-a)" />
+		<text x="648" y="112" class="dg-label">REST</text>
+
+		<!-- claude -> mcp -->
+		<line x1="712" y1="222" x2="712" y2="208" class="dg-line" marker-end="url(#arch-a)" />
+		<text x="720" y="216" class="dg-label" text-anchor="start">MCP</text>
+
+		<!-- SDK direct (optional, dashed) -->
+		<path d="M 86 118 C 90 40, 300 20, 460 52" class="dg-line dg-dash dg-accent-line" marker-end="url(#arch-a2)" />
+		<text x="262" y="36" class="dg-label dg-accent-text">SDK 直报（可选）</text>
+	</svg>
+</figure>
+
+<style>
+	.dg-wrap {
+		margin: 1.5rem 0;
+	}
+	.dg {
+		width: 100%;
+		height: auto;
+	}
+	.dg-box {
+		fill: var(--sl-color-gray-7);
+		stroke: var(--sl-color-gray-5);
+		stroke-width: 1;
+	}
+	.dg-box-accent {
+		stroke: color-mix(in srgb, var(--sl-color-accent) 60%, transparent);
+	}
+	.dg-title {
+		fill: var(--sl-color-white);
+		font-size: 12.5px;
+		font-weight: 600;
+		text-anchor: middle;
+	}
+	.dg-sub {
+		fill: var(--sl-color-gray-3);
+		font-size: 9.5px;
+		text-anchor: middle;
+	}
+	.dg-sub2 {
+		fill: var(--sl-color-gray-4);
+		font-size: 9px;
+		text-anchor: middle;
+	}
+	.dg-cap {
+		fill: var(--sl-color-gray-4);
+		font-size: 10px;
+		letter-spacing: 0.08em;
+		text-anchor: middle;
+	}
+	.dg-label {
+		fill: var(--sl-color-gray-3);
+		font-size: 9px;
+		text-anchor: middle;
+	}
+	.dg-line {
+		stroke: var(--sl-color-gray-4);
+		stroke-width: 1.2;
+		fill: none;
+	}
+	.dg-dash {
+		stroke-dasharray: 5 4;
+	}
+	.dg-accent-line {
+		stroke: var(--sl-color-accent);
+	}
+	.dg-accent-text {
+		fill: var(--sl-color-accent);
+	}
+	.dg-arrowhead {
+		fill: var(--sl-color-gray-4);
+	}
+	.dg-arrowhead-accent {
+		fill: var(--sl-color-accent);
+	}
+</style>

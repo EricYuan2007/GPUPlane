@@ -1,0 +1,118 @@
+---
+// 实验循环图：submit → monitor → analyze → keep/revert 的闭环。inline SVG，跟随主题。
+---
+
+<figure class="lp-wrap">
+	<svg viewBox="0 0 680 400" role="img" aria-label="GPUPlane 实验循环图" class="lp">
+		<defs>
+			<marker id="loop-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+				<path d="M 0 1.5 L 9 5 L 0 8.5 z" class="lp-arrowhead" />
+			</marker>
+		</defs>
+
+		<!-- center label -->
+		<text x="340" y="192" class="lp-center">实验循环</text>
+		<text x="340" y="212" class="lp-center-sub">Agent 驱动的闭环</text>
+
+		<!-- 1 submit -->
+		<g>
+			<rect x="242" y="26" width="196" height="60" rx="10" class="lp-box" />
+			<circle cx="266" cy="56" r="11" class="lp-num" />
+			<text x="266" y="60.5" class="lp-num-text">1</text>
+			<text x="286" y="51" class="lp-title" text-anchor="start">提交训练</text>
+			<text x="286" y="69" class="lp-sub" text-anchor="start">submit_job · 排队调度</text>
+		</g>
+		<!-- 2 monitor -->
+		<g>
+			<rect x="436" y="170" width="196" height="60" rx="10" class="lp-box" />
+			<circle cx="460" cy="200" r="11" class="lp-num" />
+			<text x="460" y="204.5" class="lp-num-text">2</text>
+			<text x="480" y="195" class="lp-title" text-anchor="start">监控诊断</text>
+			<text x="480" y="213" class="lp-sub" text-anchor="start">get_run_summary · diagnose_run</text>
+		</g>
+		<!-- 3 analyze -->
+		<g>
+			<rect x="242" y="314" width="196" height="60" rx="10" class="lp-box" />
+			<circle cx="266" cy="344" r="11" class="lp-num" />
+			<text x="266" y="348.5" class="lp-num-text">3</text>
+			<text x="286" y="339" class="lp-title" text-anchor="start">分析对比</text>
+			<text x="286" y="357" class="lp-sub" text-anchor="start">compare_runs · get_best_checkpoint</text>
+		</g>
+		<!-- 4 decide -->
+		<g>
+			<rect x="4" y="170" width="196" height="60" rx="10" class="lp-box" />
+			<circle cx="28" cy="200" r="11" class="lp-num" />
+			<text x="28" y="204.5" class="lp-num-text">4</text>
+			<text x="48" y="195" class="lp-title" text-anchor="start">决策迭代</text>
+			<text x="48" y="213" class="lp-sub" text-anchor="start">keep / revert · 改配置再提交</text>
+		</g>
+
+		<!-- clockwise arrows -->
+		<path d="M 438 62 Q 525 92 534 164" class="lp-line" marker-end="url(#loop-a)" />
+		<path d="M 534 236 Q 525 308 438 338" class="lp-line" marker-end="url(#loop-a)" />
+		<path d="M 236 338 Q 150 308 102 236" class="lp-line" marker-end="url(#loop-a)" />
+		<path d="M 102 164 Q 150 92 242 62" class="lp-line" marker-end="url(#loop-a)" />
+
+		<!-- evaluation side-note -->
+		<text x="340" y="394" class="lp-note">结论前先评估：evaluate_checkpoint 优先于训练期 best 值</text>
+	</svg>
+</figure>
+
+<style>
+	.lp-wrap {
+		margin: 1.5rem 0;
+	}
+	.lp {
+		width: 100%;
+		height: auto;
+	}
+	.lp-box {
+		fill: var(--sl-color-gray-7);
+		stroke: var(--sl-color-gray-5);
+		stroke-width: 1;
+	}
+	.lp-num {
+		fill: var(--sl-color-accent);
+	}
+	.lp-num-text {
+		fill: var(--sl-color-black);
+		font-size: 11px;
+		font-weight: 700;
+		text-anchor: middle;
+	}
+	.lp-title {
+		fill: var(--sl-color-white);
+		font-size: 12.5px;
+		font-weight: 600;
+	}
+	.lp-sub {
+		fill: var(--sl-color-gray-3);
+		font-size: 9px;
+	}
+	.lp-center {
+		fill: var(--sl-color-white);
+		font-size: 15px;
+		font-weight: 700;
+		text-anchor: middle;
+	}
+	.lp-center-sub {
+		fill: var(--sl-color-gray-4);
+		font-size: 10px;
+		text-anchor: middle;
+	}
+	.lp-line {
+		stroke: var(--sl-color-accent);
+		stroke-width: 1.4;
+		fill: none;
+		opacity: 0.75;
+	}
+	.lp-arrowhead {
+		fill: var(--sl-color-accent);
+		opacity: 0.85;
+	}
+	.lp-note {
+		fill: var(--sl-color-gray-4);
+		font-size: 9.5px;
+		text-anchor: middle;
+	}
+</style>

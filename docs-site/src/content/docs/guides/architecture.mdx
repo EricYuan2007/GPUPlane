@@ -8,6 +8,13 @@ sidebar:
 GPUPlane 由三类组件构成：**server**（调度 + 存储 + API）、**agent**（跑在 GPU 机器上的执行器）、
 以及**客户端**（Web UI / CLI / MCP adapter / 训练侧 SDK）。
 
+import ArchitectureDiagram from '../../../components/ArchitectureDiagram.astro';
+
+<ArchitectureDiagram />
+
+<details>
+<summary>同一张图的纯文本版（进程视图，含内部模块）</summary>
+
 ```
 ┌─────────────────────────── 控制端（可与 GPU 主机同机） ───────────────────────────┐
 │  gpuctl-server (uvicorn 单 worker, FastAPI)                                      │
@@ -35,6 +42,8 @@ GPUPlane 由三类组件构成：**server**（调度 + 存储 + API）、**agent
 │  用户训练进程  python train.py  (+ 可选 gpuctl-sdk)                               │
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
+
+</details>
 
 ## 关键架构决策
 

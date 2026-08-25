@@ -9,6 +9,10 @@ GPUPlane 的核心用法：**让 Agent 驱动实验循环**。
 `gpuctl-mcp` 把控制面暴露成 21 个 MCP 工具，配好后 Claude Code（或任何 MCP 客户端）
 可以用自然语言完成「提交训练 → 监控异常 → 对比 checkpoint → 给出推荐」，全程不碰 Web/CLI。
 
+import ExperimentLoopDiagram from '../../../components/ExperimentLoopDiagram.astro';
+
+<ExperimentLoopDiagram />
+
 ```
 run-experiment  →  monitor-experiment  →  analyze-results  →  (keep / revert)
 submit_job         get_run_summary         compare_runs         checkpoint 路径

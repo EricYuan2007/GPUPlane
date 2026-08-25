@@ -7,6 +7,8 @@ sidebar:
 
 GPUPlane 围绕四个一等实体建模训练生命周期。理解它们的边界，就理解了整个系统。
 
+import JobLifecycleDiagram from '../../../components/JobLifecycleDiagram.astro';
+
 ## 术语表
 
 | 术语 | 定义 |
@@ -29,6 +31,20 @@ Project ──< Experiment ──< Run ──< Checkpoint ──< Evaluation
                             └─< RunLogRef
 Job ──< (1..N attempt) ──< Run        Node ──< GPUSlot ── owner_job ──> Job
 ```
+
+## Job 的生命周期
+
+一个 Job 从提交到终结的完整状态机：
+
+<JobLifecycleDiagram />
+
+要点：
+
+- `QUEUED` 表示"已进调度队列"——GPU 空闲、selector 匹配才会被 dispatch。
+- 终态是 `SUCCEEDED / FAILED / CANCELLED`；`LOST` 是 agent 断线导致的失联态，
+  server 恢复/重连后按策略重排或标记。
+- `retry_job` **复用同一个 job id**（attempt 递增）——OOM/NaN 后先改配置再重试，
+  否则只会以同样的方式再失败一次。
 
 ## Job 与 Run 的边界（最重要的一个概念）
 
