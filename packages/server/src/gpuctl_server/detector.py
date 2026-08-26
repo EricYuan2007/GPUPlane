@@ -87,7 +87,12 @@ async def emit(db: Database, bus: PubSub, event: Event) -> Event:
 async def detect_on_metrics(db: Database, bus: PubSub, run_id: str,
                             points: list[MetricPoint], job_id: str | None) -> None:
     if run_id not in _metric_hist:
-        await _hydrate_metric_history(db, run_id)
+        # Hydrate only what predates THIS batch: detect runs after the batch is
+        # already committed, so an unbounded hydration would load the batch's own
+        # tail as "history" and flag its naturally-high first points as LOSS_SPIKE
+        # (big single batches: SDK backlog replay, import-run, first ingest).
+        batch_ts = [p.ts for p in points if p.ts is not None]
+        await _hydrate_metric_history(db, run_id, before_ts=min(batch_ts) if batch_ts else None)
     for p in points:
         name_l = p.name.lower()
         if (_is_loss(p.name) and (math.isnan(p.value) or math.isinf(p.value))
@@ -108,12 +113,15 @@ async def detect_on_metrics(db: Database, bus: PubSub, run_id: str,
     await _check_overfitting(db, bus, run_id, job_id)
 
 
-async def _hydrate_metric_history(db: Database, run_id: str) -> None:
-    """Rebuild bounded detector state after a server restart from durable metrics."""
+async def _hydrate_metric_history(db: Database, run_id: str,
+                                  before_ts: int | None = None) -> None:
+    """Rebuild bounded detector state after a server restart from durable metrics.
+    `before_ts` excludes the batch currently being processed (already committed —
+    see detect_on_metrics), so a large first batch never becomes its own "history"."""
     rows = await db.fetchall(
         "SELECT step,name,value FROM metrics_raw WHERE run_id=? AND step IS NOT NULL "
-        "AND lower(name) LIKE '%loss%' ORDER BY ts DESC LIMIT 500",
-        (run_id,),
+        "AND lower(name) LIKE '%loss%' AND (? IS NULL OR ts < ?) ORDER BY ts DESC LIMIT 500",
+        (run_id, before_ts, before_ts),
     )
     for row in reversed(rows):
         try:
