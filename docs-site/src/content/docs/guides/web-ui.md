@@ -53,11 +53,15 @@ Runs 列表按实验归组展示所有观测单位（含 SDK 自注册和 import
 
 ### Overview
 
+![Run 详情 Overview（运行中）](/GPUPlane/screenshots/run-detail.jpg)
+
 - **RUNNING 时 live 优先**：顶部大进度条 + primary metric 实时曲线（SSE 逐点推送）、
   最近 10 条事件、可展开的日志 tail。
 - **FAILED/LOST 时诊断优先**：顶部出现失败诊断卡（`GET /runs/{id}/failure`）——
   likely cause、证据列表、**suggested fixes**。先按建议改配置，再点 retry；
   retry 按钮的提示也会提醒你这一点（同配置重试必然同样失败）。
+
+![失败诊断卡](/GPUPlane/screenshots/run-detail-oom.jpg)
 - 其余：状态、step/epoch、每个指标的 **latest / trend / best**、config 与环境快照。
 - 页头动作：experiment / job / node 直达链接；write token 可见 cancel（需确认）与 retry。
 
@@ -99,6 +103,8 @@ primary metric 的 best 值、最近活跃时间；顶部项目筛选 chips + �
 （experiment 覆盖 project 覆盖 global）收进右上 **⚙ metric definitions** 抽屉里管理。
 
 点进某个实验即进入**分析工作区**：
+
+![实验分析工作区](/GPUPlane/screenshots/experiment-workspace.jpg)
 
 - primary metric 面板置顶通栏（★ 标记 + 方向说明），其余指标两列网格排布，
   "+ add metric panel" 随时加面板；

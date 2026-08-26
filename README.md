@@ -42,6 +42,13 @@
 
 > 验收：Agent 仅凭自然语言 + MCP，无任何人工平台交互，完成"提交训练 → 监控 → 对比 → 推荐"全循环。详见 [`docs/08-v0.3-acceptance.md`](docs/08-v0.3-acceptance.md)。
 
+## 特性（v0.4）
+
+- **Experiments 工作区重设计**（W&B 式）：实验列表带 run 状态计数 / best primary / 最近活跃；详情页是多指标面板工作区——★ primary 置顶、面板增删、runs 勾选入图、step/relative/wall 三种 x 轴，视图状态全部 URL 深链（`?metrics=&runs=&smooth=&x=`）可直接分享。
+- **专业图表工具链**：TensorBoard 风格 EMA 平滑（原始线淡化垫底）、LTTB 降采样、crosshair 精确读数 tooltip（step + 相对时间 + 墙钟时间、平滑值附原始值）、拖拽缩放 / 双击重置、legend 点击显隐 / ctrl-点击隔离，run 配色跨 Dashboard/Experiments/Compare/RunDetail 一致。
+- **指标实时推送**：`POST /runs/metrics:query` 批量取数 + `GET /runs/{id}/metrics/stream` SSE 逐点推流 + 5s 水位轮询兜底修丢点；未缩放时曲线自动跟随新数据生长，用户缩放后保持视野不动。
+- **工作流导向控制台**：Dashboard active runs 带进度条 + 实时 sparkline + 队列卡；RunDetail 对 RUNNING run live 优先（实时曲线/最近事件/日志折叠），FAILED/LOST 显示失败诊断卡（likely cause + evidence + suggested fixes）；Jobs 页写操作按 token scope 隐藏，cancel 一律二次确认。
+
 ## 快速开始（30 分钟部署标准）
 
 环境：Python ≥3.12，[uv](https://docs.astral.sh/uv/)。

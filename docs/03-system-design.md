@@ -546,7 +546,7 @@ NodeMonitor ──WS──┘        │
 | Logs | `GET /jobs/{id}/logs?stream=&tail=` `GET /jobs/{id}/logs/stream`（SSE） |
 | Projects/Experiments | 标准 CRUD |
 | Runs | `GET /runs` `GET /runs/{id}` `GET /runs/{id}/summary` `GET /runs/{id}/metrics?names=&window=&step_range=` |
-| Metrics | `POST /runs/{id}/metrics:batch`（SDK 用） `GET/PUT/PATCH /metric-definitions` `PUT /primary-metric`（global/project/experiment） |
+| Metrics | `POST /runs/{id}/metrics:batch`（SDK 用） `POST /runs/metrics:query`（v0.4 批量查询，叠加图一次取数） `GET /runs/{id}/metrics/stream`（v0.4 SSE 实时推点，PubSub fan-out） `GET/PUT/PATCH /metric-definitions` `PUT /primary-metric`（global/project/experiment） |
 | Events | `GET /events?run_id=&type=&severity=` `GET /events/stream`（SSE，供 UI/Agent 长轮询替代） |
 | Checkpoints | `GET /runs/{id}/checkpoints` `GET /checkpoints/{id}` |
 | Evaluations | `POST /checkpoints/{id}/evaluations`（创建 EVALUATE job） `GET /checkpoints/{id}/evaluations` |
@@ -586,6 +586,12 @@ NodeMonitor ──WS──┘        │
 ---
 
 ## 12. Web UI（React + Vite + Tailwind + uPlot/ECharts）
+
+> **v0.4 实况**：页面扩为七个——Dashboard / Runs / Run Detail / Experiments / Compare / Jobs / Nodes / Events。
+> 图表统一走自研 `ChartPanel`（EMA 平滑 + crosshair 精确读数 + 拖拽缩放 + LTTB 降采样 + run 稳定配色）；
+> 实时性 = `POST /runs/metrics:query` 批量取数 + `/runs/{id}/metrics/stream` SSE 逐点推流 + 5s 水位轮询兜底，
+> 未缩放时曲线自动跟随新数据。Experiments 重设计为 W&B 式分析工作区（多指标面板 + ★ primary 置顶 +
+> URL 深链视图状态）。ECharts 最终未引入（uPlot 足够），下文保留最初的四页设计意图备查。
 
 四个核心页面（与原方案一致），补充实现要点：
 
