@@ -72,3 +72,92 @@ export const INPUT =
   "rounded border border-(--color-border) bg-black/30 px-2 py-1 text-sm outline-none focus:border-(--color-accent)";
 
 export const SELECT = INPUT + " cursor-pointer";
+
+/** W&B-style segmented toggle (e.g. step / relative / wall x-axis modes). */
+export function SegmentedControl<T extends string>({ options, value, onChange, className = "" }: {
+  options: readonly { value: T; label: ReactNode; title?: string }[];
+  value: T;
+  onChange: (v: T) => void;
+  className?: string;
+}) {
+  return (
+    <div className={`inline-flex overflow-hidden rounded border border-(--color-border) ${className}`}>
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          title={o.title}
+          onClick={() => onChange(o.value)}
+          className={`px-2 py-0.5 text-xs transition-colors ${
+            o.value === value
+              ? "bg-(--color-accent)/15 text-(--color-accent)"
+              : "text-(--color-dim) hover:text-(--color-fg) hover:bg-(--color-panel2)"
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Compact labeled range slider (e.g. EMA smoothing). */
+export function RangeInput({ value, onChange, min = 0, max = 1, step = 0.01, format, className = "" }: {
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  format?: (v: number) => string;
+  className?: string;
+}) {
+  return (
+    <span className={`inline-flex items-center gap-1.5 ${className}`}>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="h-1 w-20 cursor-pointer accent-(--color-accent)"
+      />
+      <span className="mono w-9 text-right text-xs text-(--color-dim)">
+        {format ? format(value) : value.toFixed(2)}
+      </span>
+    </span>
+  );
+}
+
+/** Right slide-over drawer (settings panels). Closes on backdrop click / Esc. */
+export function Drawer({ open, onClose, title, children, footer }: {
+  open: boolean;
+  onClose: () => void;
+  title: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-40"
+      onKeyDown={(e) => e.key === "Escape" && onClose()}
+    >
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+      <div className="absolute right-0 top-0 flex h-full w-[440px] max-w-full flex-col border-l border-(--color-border) bg-(--color-panel) shadow-2xl shadow-black/50">
+        <div className="flex items-center border-b border-(--color-border-subtle) px-4 py-2.5">
+          <h2 className="text-sm font-semibold">{title}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="ml-auto rounded border border-(--color-border) px-1.5 py-0.5 text-xs text-(--color-dim) hover:text-(--color-fg) hover:bg-(--color-panel2)"
+          >
+            ✕
+          </button>
+        </div>
+        <div className="scroll-thin flex-1 overflow-y-auto p-4">{children}</div>
+        {footer && <div className="border-t border-(--color-border-subtle) px-4 py-2">{footer}</div>}
+      </div>
+    </div>
+  );
+}

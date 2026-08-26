@@ -84,6 +84,39 @@ async def test_loss_spike_ignores_gradual_descent(db):
     assert EventType.LOSS_SPIKE.value not in await _types(db, "run_d")
 
 
+async def test_big_first_batch_no_false_spike(db):
+    """Regression (v0.4 sim): the ingest route commits the batch BEFORE detect
+    runs, so lazy hydration used to load the batch's own tail as "history" and
+    flag its naturally-high first points as LOSS_SPIKE — one big batch of a
+    decaying curve is the SDK backlog-replay / import-run shape."""
+    import math
+
+    from gpuctl_server import store
+    bus = PubSub()
+    pts = [MetricPoint(name="train/loss", ts=1000 + s * 2000,
+                       value=0.9 * math.exp(-s / 480) + 0.13, step=s)
+           for s in range(1, 1451)]  # healthy decay 1.0 -> 0.17 in ONE batch
+    assert await store.insert_metrics_once(db, "run_big", 1, pts)
+    await detector.detect_on_metrics(db, bus, "run_big", pts, None)
+    assert EventType.LOSS_SPIKE.value not in await _types(db, "run_big")
+
+
+async def test_spike_still_detected_with_hydrated_history(db):
+    """The before_ts guard must not blind the restart path: history committed
+    EARLIER is hydrated, and a genuine jump in the next batch still fires."""
+    from gpuctl_server import store
+    bus = PubSub()
+    hist = [MetricPoint(name="train/loss", ts=1000 + s * 1000, value=0.2, step=s)
+            for s in range(100)]
+    assert await store.insert_metrics_once(db, "run_h", 1, hist)
+    batch = [MetricPoint(name="train/loss", ts=101000 + i * 1000, value=0.2, step=100 + i)
+             for i in range(5)]
+    batch.append(MetricPoint(name="train/loss", ts=106000, value=1.5, step=105))
+    assert await store.insert_metrics_once(db, "run_h", 2, batch)
+    await detector.detect_on_metrics(db, bus, "run_h", batch, None)
+    assert EventType.LOSS_SPIKE.value in await _types(db, "run_h")
+
+
 async def test_overfitting_fires_when_val_diverges(db):
     bus = PubSub()
     n = 20

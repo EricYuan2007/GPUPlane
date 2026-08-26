@@ -7,6 +7,7 @@ const emptyApi: Record<string, unknown> = {
   "/api/v1/projects": [],
   "/api/v1/experiments": [],
   "/api/v1/metric-definitions": [],
+  "/api/v1/auth/whoami": { name: "e2e", scope: "write", can_write: true },
 };
 
 test.beforeEach(async ({ page }) => {

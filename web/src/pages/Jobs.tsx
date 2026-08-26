@@ -7,6 +7,7 @@ import { FilterBar } from "../components/FilterBar";
 import { PageHeader } from "../components/PageHeader";
 import { StatusBadge } from "../components/StatusBadge";
 import { Button, Card, INPUT } from "../components/ui";
+import { useAuthScope } from "../hooks/useAuthScope";
 
 const STATUS_OPTIONS = ["QUEUED", "DISPATCHING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "LOST"]
   .map((s) => ({ value: s, label: s.toLowerCase() }));
@@ -112,6 +113,7 @@ export function Jobs() {
   };
   const [showSubmit, setShowSubmit] = useState(false);
   const [epoch, setEpoch] = useState(0);
+  const { canWrite } = useAuthScope();
 
   const jobsR = usePollResult(
     () => api.get<Job[]>(`/jobs?limit=500${status ? `&status=${status}` : ""}`),
@@ -127,6 +129,10 @@ export function Jobs() {
   }, [jobsR.data, q]);
 
   const act = async (id: string, action: "cancel" | "retry") => {
+    if (action === "cancel"
+      && !window.confirm(`cancel job ${shortId(id)}? this kills the training process.`)) {
+      return;
+    }
     await api.post(`/jobs/${id}/${action}`).catch(() => {});
     setEpoch((e) => e + 1);
   };
@@ -149,10 +155,10 @@ export function Jobs() {
         ? `${Math.round(((j.finished_at ?? Date.now()) - j.started_at) / 1000)}s` : "-" },
     { key: "actions", header: "", cell: (j) => (
       <span className="flex gap-1" onClick={(e) => e.stopPropagation()}>
-        {(j.status === "RUNNING" || j.status === "QUEUED") && (
+        {canWrite && (j.status === "RUNNING" || j.status === "QUEUED") && (
           <Button variant="warn" onClick={() => act(j.id, "cancel")}>cancel</Button>
         )}
-        {(j.status === "FAILED" || j.status === "CANCELLED" || j.status === "LOST" || j.status === "SUCCEEDED") && (
+        {canWrite && (j.status === "FAILED" || j.status === "CANCELLED" || j.status === "LOST" || j.status === "SUCCEEDED") && (
           <Button variant="primary" onClick={() => act(j.id, "retry")}>retry</Button>
         )}
       </span>
@@ -162,10 +168,12 @@ export function Jobs() {
   return (
     <div>
       <PageHeader title="Jobs" subtitle="scheduling queue"
-        actions={<Button variant="primary" onClick={() => setShowSubmit(!showSubmit)}>
-          {showSubmit ? "close" : "+ submit job"}
-        </Button>} />
-      {showSubmit && <SubmitForm onDone={() => { setShowSubmit(false); setEpoch((e) => e + 1); }} />}
+        actions={canWrite && (
+          <Button variant="primary" onClick={() => setShowSubmit(!showSubmit)}>
+            {showSubmit ? "close" : "+ submit job"}
+          </Button>
+        )} />
+      {showSubmit && canWrite && <SubmitForm onDone={() => { setShowSubmit(false); setEpoch((e) => e + 1); }} />}
       <ErrorBanner error={jobsR.error} />
       <FilterBar
         search={q} onSearch={(v) => setParam("q", v)} searchPlaceholder="search name / id / command…"

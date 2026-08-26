@@ -1942,3 +1942,129 @@ def test_dispatch_skips_unschedulable_head_of_line(tmp_path):
             await db.close()
 
     asyncio.run(run())
+
+
+def _mk_sdk_run(client, name: str) -> str:
+    r = client.post("/api/v1/runs", headers=SDK, json={"name": name, "project": "batch-q"})
+    assert r.status_code == 200
+    return r.json()["id"]
+
+
+def test_metrics_batch_query(client):
+    """POST /runs/metrics:query returns per-run series keyed by run id (overlay charts)."""
+    r1, r2 = _mk_sdk_run(client, "b1"), _mk_sdk_run(client, "b2")
+    client.post(
+        f"/api/v1/runs/{r1}/metrics:batch", headers=SDK,
+        json={"run_id": r1, "seq": 1, "points": [
+            {"name": "train/loss", "ts": 1000, "value": 0.5, "step": 1},
+            {"name": "train/loss", "ts": 2000, "value": 0.4, "step": 2},
+            {"name": "eval/acc", "ts": 2000, "value": 0.9, "step": 2},
+        ]},
+    )
+    client.post(
+        f"/api/v1/runs/{r2}/metrics:batch", headers=SDK,
+        json={"run_id": r2, "seq": 1, "points": [
+            {"name": "train/loss", "ts": 1500, "value": 0.45, "step": 1},
+        ]},
+    )
+
+    r = client.post("/api/v1/runs/metrics:query", headers=WRITE,
+                    json={"run_ids": [r1, r2], "names": ["train/loss"]})
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {r1, r2}
+    assert body[r1]["series"]["train/loss"] == [[1000, 1, 0.5], [2000, 2, 0.4]]
+    assert "eval/acc" not in body[r1]["series"]  # names filter
+    assert body[r2]["series"]["train/loss"] == [[1500, 1, 0.45]]
+
+    # step_from filters incrementally (live-poll watermark)
+    r = client.post("/api/v1/runs/metrics:query", headers=WRITE,
+                    json={"run_ids": [r1], "names": ["train/loss"], "step_from": 2})
+    assert r.json()[r1]["series"]["train/loss"] == [[2000, 2, 0.4]]
+
+
+def test_metrics_batch_query_missing_run(client):
+    r = _mk_sdk_run(client, "b3")
+    resp = client.post("/api/v1/runs/metrics:query", headers=WRITE,
+                       json={"run_ids": [r, "nope"]})
+    assert resp.status_code == 404
+
+
+async def test_metrics_stream_receives_points(tmp_path):
+    """GET /runs/{id}/metrics/stream pushes ingested points live over SSE.
+
+    Drives ASGI directly: httpx's ASGITransport awaits the FULL app coroutine
+    before returning a response, so infinite SSE streams deadlock under it.
+    """
+    import asyncio
+
+    from gpuctl_common.enums import RunSource
+    from gpuctl_common.models import MetricPoint
+    from gpuctl_server import store
+
+    cfg = ServerConfig(
+        data_dir=str(tmp_path),
+        tokens=[
+            TokenEntry(name="admin", token="t-write", scope="write"),
+            TokenEntry(name="sdk", token="t-sdk", scope="sdk"),
+        ],
+    )
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):  # db.connect() lives in lifespan
+        ctx = app.state.ctx
+        run = await store.create_run(
+            ctx.db, job_id=None, attempt=None, node_id=None,
+            source=RunSource.SDK, name="live", config=None,
+            project_id=None, experiment_id=None,
+        )
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+            "method": "GET", "scheme": "http", "path": f"/api/v1/runs/{run.id}/metrics/stream",
+            "raw_path": b"", "query_string": b"names=train/loss", "root_path": "",
+            "headers": [(b"authorization", b"Bearer t-write")], "client": ("t", 1),
+            "server": ("t", 80), "app": app,
+        }
+        sent: list[dict] = []
+        never = asyncio.Event()
+        started = asyncio.Event()
+        got_data = asyncio.Event()
+
+        async def receive():
+            await never.wait()  # client never sends more; disconnect via task cancel
+            return {"type": "http.disconnect"}
+
+        async def send(msg):
+            sent.append(msg)
+            if msg["type"] == "http.response.start":
+                started.set()
+            if msg["type"] == "http.response.body" and b"train/loss" in msg.get("body", b""):
+                got_data.set()
+
+        task = asyncio.create_task(app(scope, receive, send))
+        try:
+            async with asyncio.timeout(5):
+                # wait for response start, then ingest → publish must reach the stream
+                await started.wait()
+                await store.insert_metrics_once(
+                    ctx.db, run.id, 1,
+                    [
+                        MetricPoint(name="train/loss", ts=1000, step=1, value=0.5),
+                        MetricPoint(name="eval/acc", ts=1000, step=1, value=0.9),
+                    ],
+                    bus=ctx.bus,
+                )
+                await got_data.wait()
+                body = "".join(
+                    m.get("body", b"").decode() for m in sent if m["type"] == "http.response.body"
+                )
+                # names= filter keeps eval/acc out of the stream
+                assert "eval/acc" not in body
+                payload = json.loads(
+                    next(ln[5:] for ln in body.splitlines() if ln.startswith("data:"))
+                )
+                assert payload["name"] == "train/loss"
+                assert payload["step"] == 1 and payload["value"] == 0.5
+                assert payload["run_id"] == run.id
+        finally:
+            task.cancel()

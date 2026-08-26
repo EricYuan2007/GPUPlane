@@ -82,11 +82,33 @@ export function Runs() {
     { key: "step", header: "step", className: "mono text-xs",
       sort: (a, b) => (a.summary?.progress?.step ?? -1) - (b.summary?.progress?.step ?? -1),
       cell: (r) => r.summary?.progress?.step ?? "—" },
+    { key: "progress", header: "progress", className: "w-28",
+      cell: (r) => {
+        const pct = r.summary?.progress?.percent;
+        if (pct == null) return <span className="text-(--color-tertiary)">—</span>;
+        const clamped = Math.max(0, Math.min(100, pct));
+        return (
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-14 overflow-hidden rounded-full bg-(--color-border)">
+              <span
+                className={`block h-full rounded-full ${r.status === "RUNNING" ? "bg-(--color-accent)" : "bg-(--color-dim)"}`}
+                style={{ width: `${clamped}%` }}
+              />
+            </span>
+            <span className="mono text-xs text-(--color-dim)">{Math.round(clamped)}%</span>
+          </span>
+        );
+      } },
     { key: "best", header: primary ? `best ${primary}` : "best", className: "mono text-xs",
       sort: (a, b) => (bestVal(a) ?? Infinity) - (bestVal(b) ?? Infinity),
       cell: (r) => {
         const b = primary ? r.summary?.best?.[primary] : null;
         return b ? b.value.toPrecision(5) : "—";
+      } },
+    { key: "latest", header: "latest", className: "mono text-xs text-(--color-dim)",
+      cell: (r) => {
+        const v = primary ? r.summary?.latest?.[primary] : null;
+        return v != null ? v.toPrecision(5) : "—";
       } },
     { key: "updated", header: "updated", className: "text-xs text-(--color-dim)",
       cell: (r) => fmtAgo(r.summary?.updated_at ?? r.created_at) },

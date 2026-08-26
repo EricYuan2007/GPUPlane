@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  api, fmtAgo, shortId, type MetricDefinition, type MetricsResp, type Run,
+  api, fmtAgo, shortId, type MetricDefinition, type Run,
 } from "../api";
 import { Empty, Loading, usePoll } from "../components/common";
+import { ChartPanel } from "../components/chart/ChartPanel";
+import { colorOf } from "../components/chart/palette";
 import { DataTable, type Column } from "../components/DataTable";
-import { MultiMetricChart, type OverlaySeries } from "../components/MultiMetricChart";
 import { PageHeader } from "../components/PageHeader";
 import { StatusBadge } from "../components/StatusBadge";
 import { SELECT } from "../components/ui";
-
-const COLORS = ["#4cc38a", "#5ea6ff", "#f2cc60", "#ff7a90", "#b58cff", "#5ed4d4", "#ffa561", "#8fd460"];
+import { useLiveMetrics } from "../hooks/useLiveMetrics";
 
 /** /compare?runs=a,b,c — shareable multi-run overlay + best-value table. */
 export function Compare() {
@@ -51,22 +51,28 @@ export function Compare() {
   const effectiveMetric = metric || (primary && metricNames.includes(primary) ? primary : metricNames[0] ?? "");
   const direction = defs.find((d) => d.name === effectiveMetric)?.direction ?? "minimize";
 
-  const [overlay, setOverlay] = useState<OverlaySeries[]>([]);
-  useEffect(() => {
-    if (!effectiveMetric || !runs.length) { setOverlay([]); return; }
-    let alive = true;
-    Promise.all(runs.map((r) =>
-      api.get<MetricsResp>(`/runs/${r.id}/metrics?names=${encodeURIComponent(effectiveMetric)}`)
-        .then((m) => ({ run: r, points: m.series[effectiveMetric] ?? [] }))))
-      .then((rows) => {
-        if (!alive) return;
-        setOverlay(rows.map(({ run, points }, i) => ({
-          label: run.name || shortId(run.id), color: COLORS[i % COLORS.length], points,
-        })));
-      })
-      .catch(() => {});
-    return () => { alive = false; };
-  }, [runs, effectiveMetric]);
+  // one batch fetch + live SSE tail for running runs (replaces per-run N+1)
+  const runningIds = useMemo(
+    () => runs.filter((r) => r.status === "RUNNING").map((r) => r.id),
+    [runs],
+  );
+  const live = useLiveMetrics(
+    runs.map((r) => r.id),
+    effectiveMetric ? [effectiveMetric] : [],
+    { runningIds, enabled: runs.length > 0 && !!effectiveMetric },
+  );
+  const overlay = useMemo(
+    () =>
+      runs
+        .map((r) => ({
+          id: r.id,
+          label: r.name || shortId(r.id),
+          color: colorOf(r.id),
+          points: live.data[r.id]?.[effectiveMetric] ?? [],
+        }))
+        .filter((s) => s.points.length > 0),
+    [runs, live.data, effectiveMetric],
+  );
 
   const sorted = useMemo(() => {
     const val = (r: Run) => r.summary?.best?.[effectiveMetric]?.value;
@@ -87,7 +93,7 @@ export function Compare() {
         return (
           <span className="flex items-center gap-2">
             <span className="inline-block h-2 w-2 rounded-full"
-              style={{ background: COLORS[runs.findIndex((x) => x.id === r.id) % COLORS.length] }} />
+              style={{ background: colorOf(r.id) }} />
             <Link to={`/runs/${r.id}`} className="text-(--color-accent) hover:underline">
               {r.name || shortId(r.id)}
             </Link>
@@ -115,21 +121,25 @@ export function Compare() {
       {ids.length > 0 && !runs.length && <Loading />}
       {runs.length > 0 && (
         <>
-          <div className="rounded-lg border border-(--color-border) bg-(--color-panel) p-3">
-            <div className="mb-2 flex items-center gap-3">
-              <span className="text-xs font-semibold uppercase text-(--color-dim)">metric</span>
-              <select value={effectiveMetric} onChange={(e) => setMetric(e.target.value)} className={SELECT}>
-                {metricNames.map((n) => <option key={n} value={n}>{n}{n === primary ? " ★" : ""}</option>)}
-                {!metricNames.length && <option value="">no metrics</option>}
-              </select>
-              <span className="text-xs text-(--color-tertiary)">
-                {direction === "maximize" ? "higher is better" : "lower is better"}
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-semibold uppercase text-(--color-dim)">metric</span>
+            <select value={effectiveMetric} onChange={(e) => setMetric(e.target.value)} className={SELECT}>
+              {metricNames.map((n) => <option key={n} value={n}>{n}{n === primary ? " ★" : ""}</option>)}
+              {!metricNames.length && <option value="">no metrics</option>}
+            </select>
+            <span className="text-xs text-(--color-tertiary)">
+              {direction === "maximize" ? "higher is better" : "lower is better"}
+            </span>
+            {runningIds.length > 0 && (
+              <span className="text-xs text-(--color-success)">
+                <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-current animate-pulse-dot" />
+                live
               </span>
-            </div>
-            {overlay.length > 0 && effectiveMetric
-              ? <MultiMetricChart series={overlay} />
-              : <Empty>no data for this metric</Empty>}
+            )}
           </div>
+          {overlay.length > 0 && effectiveMetric
+            ? <ChartPanel title={effectiveMetric} series={overlay} defaultSmoothing={0.6} />
+            : <Empty>no data for this metric</Empty>}
           <DataTable rows={sorted} columns={columns} keyFn={(r) => r.id} />
         </>
       )}

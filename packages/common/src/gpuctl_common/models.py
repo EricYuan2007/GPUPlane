@@ -218,6 +218,16 @@ class MetricBatch(BaseModel):
     points: list[MetricPoint] = Field(default_factory=list)
 
 
+class MetricQueryRequest(BaseModel):
+    """Batch metric query: one POST instead of N single-run GETs (overlay charts)."""
+
+    run_ids: list[str] = Field(min_length=1, max_length=100)
+    names: list[str] | None = None
+    step_from: int | None = Field(None, ge=0, le=MAX_I64_SAFE)
+    step_to: int | None = Field(None, ge=0, le=MAX_I64_SAFE)
+    limit: int = Field(20000, ge=1, le=100000)
+
+
 class NodeMetricPoint(BaseModel):
     name: str
     ts: int = Field(ge=0, le=MAX_I64_SAFE)
